@@ -14,7 +14,7 @@ import json
 import re
 from collections import Counter, defaultdict
 
-from .sim import Sim
+from .sim import Sim, applies
 
 # ---------------------------------------------------------------- expected values
 _NUM = r"(\d+(?:\.\d+)?)"
@@ -108,23 +108,54 @@ def expectations(cond, value):
     return [(state_of(cond), value_class(value))]
 
 
+# ---------------------------------------------------------------- ECU behaviour from the terminal tables
+_INPUTISH = re.compile(r"\bsignal\b|sensor|switch|\binput\b|\bsw\b|detect|monitor|communication|\bcan\b|lin\b", re.I)
+_OUTPUTISH = re.compile(r"output|power|relay|\bvcc\b|drive|request|control|valve|pump|heater|motor", re.I)
+
+
+def is_ecu(graph, cid):
+    c = (graph.get("components") or {}).get(cid) or {}
+    return c.get("type") == "part" and len(c.get("pins", [])) >= 4 and not c.get("behavior") and not c.get("load")
+
+
+def ecu_rules(graph):
+    """What each control unit does with its own pins, read from the manual's test values: {pin: {"gnd": True}}
+    for a pin grounded inside the unit ("Always -> less than 1 ohm"), {pin: {"drive": {state: "high"|"low"}}}
+    for an output the unit switches ("IG ON -> 10 to 13 V", "Cranking -> 0 to 1 V"). Inputs are left to
+    whatever drives them; a state the manual contradicts itself on is left out."""
+    out = {}
+    for pid, n in graph["nodes"].items():
+        sm = n.get("sm")
+        if not sm or not is_ecu(graph, n.get("connector")):
+            continue
+        # the unit's own supplies are inputs, whatever they read
+        output_ok = not re.fullmatch(r"\+B\w*|BATT?\w*|IG\d?|IGSW|\+BM", n.get("func") or "")
+        io = (sm.get("io") or "").lower()
+        desc = sm.get("desc") or ""
+        output = output_ok and io == "output" or output_ok and (not io or io == "-") and not (_INPUTISH.search(desc) and not _OUTPUTISH.search(desc))
+        by_state, gnd, system = defaultdict(set), False, ""
+        for chk in sm.get("checks", []):
+            for st, cls in expectations(chk.get("cond"), chk.get("value")):
+                if st == "*" and cls == "ground":
+                    gnd = True
+                elif st and cls in ("high", "low") and output:
+                    for s in (STATES if st == "*" else (st,)):
+                        by_state[s].add(cls)
+                    system = system or chk.get("system") or sm.get("system", "")
+        rule = {}
+        if gnd:
+            rule["gnd"] = True
+        drive = {s: next(iter(v)) for s, v in by_state.items() if len(v) == 1}
+        if drive and not gnd:
+            rule["drive"] = drive
+            rule["system"] = system or sm.get("system", "")
+        if rule:
+            out[pid] = rule
+    return out
+
+
 # ---------------------------------------------------------------- run
 STATES = ("OFF", "ACC", "ON", "START", "RUN")
-
-
-# service manual sections written for one variant: (words in the section title, vehicle option, value)
-SECTION_VARIANTS = [(r"without entry & start", "Smart Entry & Start System", False),
-                    (r"with entry & start", "Smart Entry & Start System", True),
-                    (r"manual air conditioning", "Automatic A/C", False),
-                    (r"automatic air conditioning", "Automatic A/C", True),
-                    (r"^automatic transmission", "Automatic transmission (A/T)", True)]
-
-
-def applies(system, options):
-    for rx, feat, val in SECTION_VARIANTS:
-        if re.search(rx, system or "", re.I) and feat in options and options[feat] != val:
-            return False
-    return True
 
 
 def validate(graph, options=None, log=print, limit=40):
@@ -154,6 +185,9 @@ def validate(graph, options=None, log=print, limit=40):
                 states = STATES if st == "*" else (st,)
                 for s in states:
                     r = sims[s]
+                    if pid in r.manual:
+                        skipped["set from the manual itself (an ECU's own output or ground)"] += 1
+                        continue
                     got = "live" if pid in r.live else "ground" if pid in r.gnd else "open"
                     ok = {"high": got == "live", "low": got != "live", "ground": got == "ground",
                           "open": got != "ground"}[cls]
@@ -190,6 +224,7 @@ def validate(graph, options=None, log=print, limit=40):
 MODEL = "model or wiring (look at these first)"
 ECU_OUT = "an ECU's own output or input bias, not simulated"
 ECU_GND = "an ECU's internal ground (not drawn in the wiring diagram)"
+CHART = "the manual and the power chart disagree on what the ECU switches"
 
 
 def explain(graph, r):
@@ -198,7 +233,9 @@ def explain(graph, r):
     n = graph["nodes"].get(r["pin"], {})
     c = graph["components"].get(n.get("connector"), {})
     sm = n.get("sm") or {}
-    text = f"{sm.get('desc', '')} {sm.get('io', '')}".lower()
+    ps = graph["components"].get("_power_states") or {}
+    if any(r["pin"] in st.get("drive", []) for st in ps.get("states", [])):
+        return CHART
     # the manual has terminal tables for control units only: a pin listed there on a part with no switch
     # behaviour is an ECU's
     on_ecu = c.get("type") == "part" and len(c.get("pins", [])) >= 4 and not c.get("behavior")

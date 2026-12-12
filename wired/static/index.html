@@ -331,7 +331,9 @@ function deviceLinks(cid, pin, rel) {
     if (pos) pairs(pos.closed);
   } else if (!b.tables) {
     for (const sw of b.switches) {
-      const st = OVR[`${cid}@${b.switches.indexOf(sw)}`] || OVR[cid];      // each switch of a device can be set
+      // each switch of a device can be set; push start won't crank with the clutch out, so it's pressed in START
+      const st = OVR[`${cid}@${b.switches.indexOf(sw)}`] || OVR[cid] ||
+        (STATE === "START" && /clutch start switch/i.test(c.name || "") ? "closed" : undefined);
       const closed = st === "closed" ? [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])] : st === "open" ? [] : (sw.nc || []);
       if (sw.common === ep) closed.forEach(p => out.push(full(p)));
       if (closed.includes(ep)) out.push(full(sw.common));
@@ -365,23 +367,68 @@ function spread(seeds, rel, mode, blocked) {
   }
   return seen;
 }
+/* What the service manual's test values say a control unit does with its own pins (built from its terminal
+   tables): pins grounded inside the unit, and outputs it switches per power state. */
+const SECTION_VARIANTS = [[/without entry & start/i, "Smart Entry & Start System", false],
+  [/with entry & start/i, "Smart Entry & Start System", true],
+  [/manual air conditioning/i, "Automatic A/C", false], [/automatic air conditioning/i, "Automatic A/C", true],
+  [/^automatic transmission/i, "Automatic transmission (A/T)", true]];
+function sectionApplies(system) {
+  return SECTION_VARIANTS.every(([rx, f, v]) => !(rx.test(system || "") && f in OPT && OPT[f] !== v));
+}
+function pinInCar(pid) {
+  const mine = (adj[pid] || []).map(([, i]) => i);
+  return !mine.length || mine.some(i => edgeOK(i));
+}
+let RULED = {};      // relay-coil outputs the service manual sets in this state: pin -> high / low
+function ecuRules() {
+  const src = [], gnd = [], sink = []; RULED = {};
+  const coil = new Set(ecuOutputs().map(o => o.driver));
+  for (const [pid, r] of Object.entries(G.ecu_rules || {})) {
+    if (OVR["drive:" + pid] || !G.nodes[pid] || !pinInCar(pid)) continue;
+    if (r.gnd) gnd.push(pid);
+    else if (!NO_ECU && STATE && sectionApplies(r.system)) {
+      const lvl = (r.drive || {})[STATE];
+      // a relay-coil output: "high" may be sourcing it or just the coil's pull-up, so it goes with the coil drivers
+      if (lvl && coil.has(pid)) RULED[pid] = lvl;
+      else if (lvl === "high") src.push(pid); else if (lvl === "low") sink.push(pid);
+    }
+  }
+  return { src, gnd, sink };
+}
+/* Internal grounds first; then an output the manual reads high that nothing in the wiring feeds is the unit
+   sourcing it, and one read low that the wiring pulls up is the unit sinking it (a low-side driver). */
 function simulate() {
+  const r = ecuRules();
+  const ruled = Object.keys(RULED);
+  const first = solve([], r.gnd, new Set([...r.gnd, ...ruled]));
+  const feed = r.src.filter(p => !first.live.has(p)), pulled = r.sink.filter(p => first.live.has(p));
+  if (!feed.length && !pulled.length) return first;
+  return solve(feed, r.gnd.concat(pulled), new Set([...r.gnd, ...feed, ...pulled, ...ruled]));
+}
+function solve(ecuSrc, ecuGnd, manual) {
   const rel = {}, why = {};
   const relays = Object.values(G.components).filter(c => c.behavior && c.behavior.kind === "relay");
   // overrides are final; every other relay pulls in from its coil
   for (const c of relays) if (c.id in OVR) { rel[c.id] = OVR[c.id] === "on"; why[c.id] = "override"; }
   const driven = (lvl) => Object.entries(OVR).filter(([k, v]) => k.startsWith("drive:") && v === lvl).map(([k]) => k.slice(6));
-  const baseG = Object.keys(G.nodes).filter(k => G.nodes[k].kind === "ground").concat(driven("low"));
-  const baseS = (G.sources || []).concat(driven("high"));
+  const baseG = Object.keys(G.nodes).filter(k => G.nodes[k].kind === "ground").concat(driven("low"), ecuGnd);
+  const baseS = (G.sources || []).concat(driven("high"), ecuSrc);
   // "auto" outputs act like an ECU switching a relay coil: sink when the far side of the coil is live,
   // source when it's grounded
   // plus the outputs the power state switches on (unless set by hand)
-  const autoPins = new Set(driven("auto").concat(stateDrive().filter(d => !OVR["drive:" + d])));
-  const autos = [...autoPins].flatMap(d => ecuOutputs().filter(x => x.driver === d).map(o => ({ d, o })));
+  // an output switching a relay coil sources it when the coil's far end is grounded and sinks it when that's live;
+  // the manual's reading (where it has one) says which the unit does now, else the power chart's outputs do either
+  const allow = {};
+  for (const d of driven("auto")) allow[d] = "both";
+  for (const d of stateDrive()) if (!OVR["drive:" + d] && !(d in RULED)) allow[d] = "both";
+  for (const [d, lvl] of Object.entries(RULED)) allow[d] = lvl === "high" ? "src" : "gnd";
+  const autoPins = new Set(Object.keys(allow));
+  const autos = [...autoPins].flatMap(d => ecuOutputs().filter(x => x.driver === d).map(o => ({ d, o, a: allow[d] })));
   let live = new Set(), gnd = new Set(), it = 0;
   for (; it < 16; it++) {
-    const srcs = baseS.concat(autos.filter(a => gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
-    const grounds = baseG.concat(autos.filter(a => live.has(a.o.otherPin)).map(a => a.d));
+    const srcs = baseS.concat(autos.filter(a => a.a !== "gnd" && gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
+    const grounds = baseG.concat(autos.filter(a => a.a !== "src" && live.has(a.o.otherPin)).map(a => a.d));
     const prevL = live.size, prevG = gnd.size;
     gnd = spread(grounds, rel, "gnd");
     live = spread(srcs, rel, "live", gnd);     // a feed into a grounded net is a load or short: it stops there
@@ -396,7 +443,7 @@ function simulate() {
   }
   const liveEdges = new Set();
   G.edges.forEach((e, i) => { if (live.has(e.a) && live.has(e.b) && conducts(i)) liveEdges.add(i); });
-  return { live, gnd, rel, why, liveEdges, autoPins, iterations: it + 1 };
+  return { live, gnd, rel, why, liveEdges, autoPins, manual, iterations: it + 1 };
 }
 function runSim() { SIMRES = SIM ? simulate() : null; }
 /* Supply class of every point, from the circuit alone: simulate each power state with nothing overridden;
@@ -675,6 +722,9 @@ function smHTML(nid) {
   const differs = n.func && sm.symbol && n.func.replace(/ /g, "") !== sm.symbol.replace(/ /g, "");
   let h = `<div class="smd"><b>${esc(sm.symbol || n.func || "")}</b>${sm.desc ? " — " + esc(sm.desc) : ""}${sm.io ? ` <span class="sub">(${esc(sm.io.toLowerCase())})</span>` : ""}
     ${differs ? `<div class="sub">wiring diagram calls it ${esc(n.func)}</div>` : ""}</div>`;
+  const rule = (G.ecu_rules || {})[nid];
+  if (rule) h += `<div class="sub">${rule.gnd ? "Grounded inside the unit" :
+    "The unit drives it: " + Object.entries(rule.drive).map(([st, v]) => `${st} ${v}`).join(", ")} (simulated from these test values)</div>`;
   if (sm.checks && sm.checks.length) {
     h += `<details class="smc"><summary class="sub">Test values (${sm.checks.length}) · ${esc(sm.system.split(" / ").pop())}</summary><table>
       ${sm.checks.map(c => `<tr><td>${esc(c.cond)}${c.variant ? ` <span class="sub">${esc(c.variant)}</span>` : ""}</td><td class="code">${esc(c.value)}</td>

@@ -6,20 +6,39 @@ simulate), so the model can be checked without a browser.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 
 PASS = {"jb", "joint", "junction"}
 KEYPOS = {"OFF": "LOCK", "ACC": "ACC", "ON": "ON", "START": "START", "RUN": "ON"}
 REST = {"off", "free", "lock"}
+# pressed while cranking: push start won't engage the starter with the clutch out
+START_PRESSED = re.compile(r"clutch start switch", re.I)
+
+
+# service manual sections written for one variant: (words in the section title, vehicle option, value)
+SECTION_VARIANTS = [(r"without entry & start", "Smart Entry & Start System", False),
+                    (r"with entry & start", "Smart Entry & Start System", True),
+                    (r"manual air conditioning", "Automatic A/C", False),
+                    (r"automatic air conditioning", "Automatic A/C", True),
+                    (r"^automatic transmission", "Automatic transmission (A/T)", True)]
+
+
+def applies(system, options):
+    for rx, feat, val in SECTION_VARIANTS:
+        if re.search(rx, system or "", re.I) and feat in options and options[feat] != val:
+            return False
+    return True
 
 
 class Result:
-    def __init__(self, live, gnd, rel):
+    def __init__(self, live, gnd, rel, manual=frozenset()):
         self.live, self.gnd, self.rel = live, gnd, rel
+        self.manual = manual        # pins whose level came from the ECU rules (not something to check them by)
 
 
 class Sim:
-    def __init__(self, graph, state=None, options=None, overrides=None):
+    def __init__(self, graph, state=None, options=None, overrides=None, ecu=True):
         self.G = graph
         self.state = state
         self.opt = options or {}            # vehicle options: {"A/T": False, ...}
@@ -29,6 +48,8 @@ class Sim:
             self.adj[e["a"]].append((e["b"], i))
             self.adj[e["b"]].append((e["a"], i))
         self._ecu = None
+        self.use_ecu = ecu                  # False: power states only, no ECU decisions (internal grounds stay)
+        self.ruled = {}                     # coil-driving outputs the manual sets in this state: pin -> high / low
 
     # ---------------------------------------------------------------- edges and devices
     def edge_ok(self, i):
@@ -87,7 +108,8 @@ class Sim:
                 pairs(pos["closed"])
         elif not b.get("tables"):
             for k, sw in enumerate(b.get("switches", [])):
-                st = self.ovr.get(f"{cid}@{k}") or self.ovr.get(cid)
+                st = self.ovr.get(f"{cid}@{k}") or self.ovr.get(cid) or \
+                    ("closed" if self.state == "START" and START_PRESSED.search(c.get("name") or "") else None)
                 allc = sw.get("no", []) + sw.get("nc", []) + sw.get("reach", [])
                 closed = allc if st == "closed" else [] if st == "open" else sw.get("nc", [])
                 if sw.get("common") == ep:
@@ -149,7 +171,44 @@ class Sim:
         st = next((x for x in ps.get("states", []) if x["name"] == self.state), None) if self.state else None
         return st.get("drive", []) if st else []
 
+    def ecu_rules(self):
+        """(sources, grounds, sinks) from the service manual's ECU rules for this state: outputs driven high,
+        pins grounded inside a unit, and outputs read low - a low reading on a pin that something pulls up
+        means the unit is sinking it (a low-side driver); with nothing pulling it up it means "not driving"."""
+        src, gnd, sink, ruled = [], [], [], {}
+        coil = {o["driver"] for o in self.ecu_outputs()}
+        for pid, r in (self.G.get("ecu_rules") or {}).items():
+            if self.ovr.get(f"drive:{pid}") or pid not in self.G["nodes"]:
+                continue
+            mine = [i for _, i in self.adj[pid]]
+            if mine and not any(self.edge_ok(i) for i in mine):
+                continue                                        # this pin isn't in this car
+            if r.get("gnd"):
+                gnd.append(pid)
+            elif self.use_ecu and self.state and applies(r.get("system"), self.opt):
+                lvl = (r.get("drive") or {}).get(self.state)
+                if lvl and pid in coil:
+                    # switches a relay coil: whether "high" means sourcing it or just the coil's pull-up depends
+                    # on which side the coil's other end is on, so it goes with the power chart's coil drivers
+                    ruled[pid] = lvl
+                elif lvl:
+                    (src if lvl == "high" else sink).append(pid)
+        self.ruled = ruled
+        return src, gnd, sink
+
     def run(self):
+        """Solve with the units' internal grounds first; then an output the manual reads high that nothing in
+        the wiring feeds is the unit sourcing it, and one read low that the wiring pulls up is the unit sinking
+        it. Outputs the wiring already explains are left to the wiring, so the manual still checks them."""
+        src, egnd, sink = self.ecu_rules()
+        first = self._solve([], egnd, set(egnd) | set(self.ruled))
+        feed = [p for p in src if p not in first.live]
+        pulled = [p for p in sink if p in first.live]
+        if not feed and not pulled:
+            return first
+        return self._solve(feed, egnd + pulled, set(egnd) | set(feed) | set(pulled) | set(self.ruled))
+
+    def _solve(self, ecu_src, ecu_gnd, manual):
         N = self.G["nodes"]
         relays = [c for c in self.G["components"].values() if (c.get("behavior") or {}).get("kind") == "relay"]
         rel, why = {}, {}
@@ -158,14 +217,19 @@ class Sim:
                 rel[c["id"]] = self.ovr[c["id"]] == "on"
                 why[c["id"]] = "override"
         driven = lambda lvl: [k[6:] for k, v in self.ovr.items() if k.startswith("drive:") and v == lvl]
-        base_g = [k for k, n in N.items() if n.get("kind") == "ground"] + driven("low")
-        base_s = list(self.G.get("sources") or []) + driven("high")
-        auto_pins = set(driven("auto")) | {d for d in self.state_drive() if f"drive:{d}" not in self.ovr}
-        autos = [(d, o) for d in auto_pins for o in self.ecu_outputs() if o["driver"] == d]
+        base_g = [k for k, n in N.items() if n.get("kind") == "ground"] + driven("low") + ecu_gnd
+        base_s = list(self.G.get("sources") or []) + driven("high") + ecu_src
+        # an output switching a relay coil sources it when the coil's far end is grounded and sinks it when that's
+        # live; the manual's reading (where it has one) says which of the two the unit does now, otherwise the
+        # power chart's outputs do whichever fits
+        allow = {d: "both" for d in driven("auto")}
+        allow.update({d: "both" for d in self.state_drive() if f"drive:{d}" not in self.ovr and d not in self.ruled})
+        allow.update({d: "src" if lvl == "high" else "gnd" for d, lvl in self.ruled.items()})
+        autos = [(d, o, allow[d]) for d in allow for o in self.ecu_outputs() if o["driver"] == d]
         live, gnd = set(), set()
         for _ in range(16):
-            srcs = base_s + [d for d, o in autos if o["other"] in gnd and o["other"] not in live]
-            grounds = base_g + [d for d, o in autos if o["other"] in live]
+            srcs = base_s + [d for d, o, a in autos if a != "gnd" and o["other"] in gnd and o["other"] not in live]
+            grounds = base_g + [d for d, o, a in autos if a != "src" and o["other"] in live]
             pl, pg = len(live), len(gnd)
             gnd = self.spread(grounds, rel, "gnd")
             live = self.spread(srcs, rel, "live", gnd)
@@ -181,4 +245,4 @@ class Sim:
                     changed = True
             if not changed and len(live) == pl and len(gnd) == pg:
                 break
-        return Result(live, gnd, rel)
+        return Result(live, gnd, rel, frozenset(manual))

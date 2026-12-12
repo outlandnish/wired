@@ -587,3 +587,28 @@ def test_simulation_and_service_manual_checks(tmp_path):
     assert state_of("With IG ON, the accelerator pedal is fully open.") is None
     assert expectations("IG OFF →ON", "1 V or less →10 to 14 V") == [("OFF", "low"), ("ON", "high")]
     assert expectations("Map light ASSY OFF →ON", "Less than 1 V →11 to 14 V") == [(None, None)]
+
+
+def test_ecu_rules_from_the_service_manual(tmp_path):
+    from wired.build import build
+    from wired.sim import Sim
+    from wired.validate import validate
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    rules = g.get("ecu_rules") or {}
+    if not rules:
+        pytest.skip("no service manual data next to the wiring diagram")
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
+    # grounded inside the ECM (not drawn): EC, shield drains
+    assert rules["A33-4"].get("gnd") and rules["A34-30"].get("gnd")
+    # supplies are inputs, never driven from the manual
+    assert "A33-1" not in rules and "A34-6" not in rules
+    on, start, run = (Sim(g, state=s, options=car).run() for s in ("ON", "START", "RUN"))
+    # the ECM sinks IREL / STAR at IG ON (0-1 V with the coil pulling up), lets go while running / cranking
+    assert on.rel.get("RELAY:INJ") and not run.rel.get("RELAY:INJ")
+    assert on.rel.get("RELAY:ST CUT") and not start.rel.get("RELAY:ST CUT")
+    # cranking with the clutch pressed pulls in the ST relay; push-start relays still follow the power state
+    assert start.rel.get("RELAY:ST") and on.rel.get("RELAY:ACC1") and on.rel.get("RELAY:IG2")
+    # the body ECU feeds its headlamp / dimmer relay coils; they stay off until it pulls the other end down
+    assert "A73-2" in on.live and not on.rel.get("RELAY:H-LP")
+    rows = validate(g, options=car, log=lambda *a: None)
+    assert sum(not r["ok"] for r in rows) <= 4 and sum(r["ok"] for r in rows) >= 120

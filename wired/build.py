@@ -1140,6 +1140,10 @@ def apply_service_manual(graph, pdf_path, log=print, path=None):
     graph["name_differences"] = differ
     log(f"service manual: {matched} pins described, {named} named from it, {len(differ)} names differ; "
         f"{len(graph['terms'])} abbreviations")
+    from .validate import ecu_rules
+    graph["ecu_rules"] = rules = ecu_rules(graph)
+    log(f"ECU rules from the manual: {sum('gnd' in r for r in rules.values())} pins grounded inside a unit, "
+        f"{sum('drive' in r for r in rules.values())} outputs driven per power state")
 
 
 def decisions_path(pdf_path):
