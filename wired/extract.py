@@ -288,7 +288,7 @@ def read_geometry(page):
             pa = ((a1[0] + a2[0]) / 2, (a1[1] + a2[1]) / 2)
             pb = ((b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2)
             segs.append(Seg(pa, pb, (1.0, 1.0, 1.0), 2.0))
-    octagons = _find_octagons(short)
+    octagons = _find_octagons(short, page)
     segs = [s for s in segs if not any(_seg_in_rect(s, o) for o in octagons)]
     outlined = [r for r in outlined if not any(abs(r[0] - b[0]) < 1.5 and abs(r[1] - b[1]) < 1.5
                                                and abs(r[2] - b[2]) < 1.5 for b in blue)]
@@ -327,7 +327,7 @@ def read_geometry(page):
                 pieces = nxt
             cut += [Seg(a, b, s.color, s.width) for a, b in pieces if math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.5]
         segs = cut
-    return segs, bodies, gray, octagons, _find_dots(tiny)
+    return segs, bodies, gray, octagons, _find_dots(tiny, page)
 
 
 diodes = []

@@ -301,3 +301,32 @@ def test_resistors(tmp_path):
     for e in g["edges"]:
         deg[e["a"]] = deg.get(e["a"], 0) + 1; deg[e["b"]] = deg.get(e["b"], 0) + 1
     assert all(deg.get(p) for k in C if k.startswith("RES:") for p in C[k]["pins"])   # none left half-wired
+
+
+def test_glossary_symbols():
+    # the manual's own symbol legend (pp. 18-19) as a labelled fixture: each recogniser finds its symbols there
+    import sys, os
+    sys.path.insert(0, os.path.dirname(__file__))
+    from glossary_fixture import label_at
+    from wired import symbols as S
+    from wired.extract import read_geometry
+    doc = pymupdf.open(PDF)
+    hits = {}
+    for pn in (18, 19):
+        pg = doc[pn - 1]
+        segs, bodies, gray, octs, dots = read_geometry(pg)
+        c = lambda r: ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+        hits[pn] = {
+            "diode": {label_at(pn, d["c"]) for d in S._find_diodes(pg)},
+            "resistor": {label_at(pn, r["c"]) for r in S.find_resistors(pg)},
+            "oval": {label_at(pn, c(o)) for o in S._find_ovals(pg)},
+            "octagon": {label_at(pn, c(o)) for o in octs},
+            "dot": {label_at(pn, p) for p in dots},
+        }
+    assert hits[18]["diode"] == {"diode", "zener diode", "photodiode", "led"} and not hits[19]["diode"]
+    assert hits[19]["resistor"] == {"resistor", "resistor tapped", "resistor variable", "thermistor"}
+    assert not hits[18]["resistor"]
+    assert not hits[18]["oval"] and not hits[19]["oval"]                  # bulbs / contact circles aren't ovals
+    assert hits[19]["octagon"] == {"wires spliced"} and not hits[18]["octagon"]
+    assert "wires spliced" in hits[19]["dot"]
+    assert not {"fuse", "fusible link (medium)"} & hits[18]["dot"]     # fuse contact rings aren't junction dots

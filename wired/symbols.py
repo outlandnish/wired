@@ -51,12 +51,48 @@ def _find_ovals(page):
             else:
                 groups.append([*r, 1])
         for x0, y0, x1, y1, n in groups:
-            if n >= 3 and 6 <= x1 - x0 <= 20 and 5 <= y1 - y0 <= 12:
+            # an oval is clearly wider than tall; a round bulb or contact circle is not
+            if n >= 3 and 6 <= x1 - x0 <= 20 and 5 <= y1 - y0 <= 12 and (x1 - x0) >= 1.2 * (y1 - y0):
                 out.append((x0, y0, x1, y1))
     return out
 
 
+def _tri_to_diode(pts):
+    """a diode triangle -> anode (base side) and cathode (tip side) points just outside it"""
+    dist = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1])
+    sides = [(dist(pts[k], pts[(k + 1) % 3]), k) for k in range(3)]
+    if min(x for x, _ in sides) < 5 or max(x for x, _ in sides) > 15:
+        return None
+    # the base is the odd side of the isosceles symbol
+    lens = sorted(sides)
+    base_k = lens[0][1] if abs(lens[1][0] - lens[2][0]) < abs(lens[0][0] - lens[1][0]) else lens[2][1]
+    b0, b1 = pts[base_k], pts[(base_k + 1) % 3]
+    tip = pts[(base_k + 2) % 3]
+    mid = ((b0[0] + b1[0]) / 2, (b0[1] + b1[1]) / 2)
+    ax = (tip[0] - mid[0], tip[1] - mid[1]); n = math.hypot(*ax) or 1; ax = (ax[0] / n, ax[1] / n)
+    xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+    box = (min(xs) - 0.6, min(ys) - 0.6, max(xs) + 0.6, max(ys) + 0.6)
+    return {"box": box, "anode": (mid[0] - ax[0] * 1.6, mid[1] - ax[1] * 1.6),
+            "cathode": (tip[0] + ax[0] * 1.6, tip[1] + ax[1] * 1.6),
+            "c": ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2), "tri": pts}
+
+
+def _filled_triangles(page):
+    """diodes drawn as a solid filled triangle (the glossary's style)"""
+    out = []
+    for sh in geometry(page).shapes:
+        pts = [p for k, p in enumerate(sh.pts) if k == 0 or _dist(p, sh.pts[k - 1]) > 0.3]
+        if len(pts) == 4 and _dist(pts[0], pts[-1]) < 0.6:
+            pts = pts[:3]
+        if sh.fill is not None and max(sh.fill) < 0.3 and len(pts) == 3 and 5 <= max(sh.size) <= 15:
+            d = _tri_to_diode(pts)
+            if d:
+                out.append(d)
+    return out
+
+
 def _find_diodes(page):
+    out = _filled_triangles(page)
     L = [(st.a, st.b) for st in geometry(page).strokes if st.kind == "l" and st.width <= 1.5]
     dist = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1])
     ends = {}
@@ -64,7 +100,7 @@ def _find_diodes(page):
         if 6 <= dist(a, b) <= 14:
             for q in (a, b):
                 ends.setdefault((round(q[0]), round(q[1])), []).append(i)
-    out, seen = [], set()
+    seen = {tuple(sorted((round(p[0]), round(p[1])) for p in d["tri"])) for d in out}
     for i, (a, b) in enumerate(L):
         if not 6 <= dist(a, b) <= 14:
             continue
@@ -83,22 +119,9 @@ def _find_diodes(page):
             if key in seen:
                 continue
             seen.add(key)
-            pts = [a, b, c]
-            sides = [(dist(pts[k], pts[(k + 1) % 3]), k) for k in range(3)]
-            if min(x for x, _ in sides) < 5 or max(x for x, _ in sides) > 15:
-                continue
-            # the base is the side whose ends are not equidistant... for an isosceles symbol: the odd side
-            lens = sorted(sides)
-            base_k = lens[0][1] if abs(lens[1][0] - lens[2][0]) < abs(lens[0][0] - lens[1][0]) else lens[2][1]
-            b0, b1 = pts[base_k], pts[(base_k + 1) % 3]
-            tip = pts[(base_k + 2) % 3]
-            mid = ((b0[0] + b1[0]) / 2, (b0[1] + b1[1]) / 2)
-            ax = (tip[0] - mid[0], tip[1] - mid[1]); n = math.hypot(*ax) or 1; ax = (ax[0] / n, ax[1] / n)
-            xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
-            box = (min(xs) - 0.6, min(ys) - 0.6, max(xs) + 0.6, max(ys) + 0.6)
-            out.append({"box": box, "anode": (mid[0] - ax[0] * 1.6, mid[1] - ax[1] * 1.6),
-                        "cathode": (tip[0] + ax[0] * 1.6, tip[1] + ax[1] * 1.6),
-                        "c": ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)})
+            d = _tri_to_diode([a, b, c])
+            if d:
+                out.append(d)
     return out
 
 
@@ -127,19 +150,43 @@ def _clip_out(a, b, r):
     return out
 
 
-def _find_dots(tiny):
-    """Junction dots are drawn as small spirals of sub-point strokes."""
-    buckets = {}
-    for x, y in tiny:
-        buckets.setdefault((round(x / 4), round(y / 4)), []).append((x, y))
+def _find_dots(tiny, page=None):
+    """Junction dots are drawn as small spirals of sub-point strokes (or, elsewhere, a small filled disc).
+    Strokes are grouped by proximity, so a dot is one cluster with its true centre; a filled spiral has
+    strokes right at its centre, an open contact ring (fuse, switch symbols) does not."""
+    uf = _UF()
+    cells = {}
+    for i, p in enumerate(tiny):
+        uf.f(i)
+        cx, cy = int(p[0] // 2), int(p[1] // 2)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in cells.get((cx + dx, cy + dy), ()):
+                    if _dist(p, tiny[j]) < 1.2:
+                        uf.u(i, j)
+        cells.setdefault((cx, cy), []).append(i)
+    groups = {}
+    for i in range(len(tiny)):
+        groups.setdefault(uf.f(i), []).append(tiny[i])
     dots = []
-    for pts in buckets.values():
-        if len(pts) >= 8:
-            dots.append((sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)))
+    for pts in groups.values():
+        if len(pts) < 8:
+            continue
+        c = (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+        if max(_dist(p, c) for p in pts) <= 2.5 and min(_dist(p, c) for p in pts) < 0.6:
+            dots.append(c)
+    if page is not None:      # a dot drawn as a small filled round shape
+        for sh in geometry(page).shapes:
+            w, h = sh.size
+            if sh.fill is not None and max(sh.fill) < 0.3 and 1.8 <= w <= 5 and 1.8 <= h <= 5 and abs(w - h) < 1 \
+                    and "c" in sh.kinds and len(sh.kinds) <= 10:
+                c = ((sh.bbox[0] + sh.bbox[2]) / 2, (sh.bbox[1] + sh.bbox[3]) / 2)
+                if not any(_dist(c, d) < 1.5 for d in dots):
+                    dots.append(c)
     return dots
 
 
-def _find_octagons(short):
+def _find_octagons(short, page=None):
     """Splice octagons are closed loops of 8 short strokes."""
     uniq = {}
     for a, b in short:
@@ -167,6 +214,13 @@ def _find_octagons(short):
         diag = sum(1 for i in ids if abs(short[i][0][0] - short[i][1][0]) > 0.3 and abs(short[i][0][1] - short[i][1][1]) > 0.3)
         if 9 < wd < 26 and abs(wd - ht) < 3 and diag == 4:
             out.append(r)
+    if page is not None:      # an octagon drawn as one closed 8-sided outline (any line width)
+        for sh in geometry(page).shapes:
+            w, h = sh.size
+            if sh.kinds == "l" * 8 or (sh.kinds.count("l") == 8 and "c" not in sh.kinds):
+                if 9 < w < 26 and abs(w - h) < 3 and not any(abs(sh.bbox[0] - o[0]) < 1 and abs(sh.bbox[1] - o[1]) < 1
+                                                             for o in out):
+                    out.append(sh.bbox)
     return out
 
 
