@@ -47,7 +47,7 @@ def page_coverage(page, pno, power_page=False):
         wired[w["a"]] += 1
         wired[w["b"]] += 1
     for t in r["terminals"]:
-        if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith(("DIODE:", "RES:")) \
+        if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith(("DIODE:", "RES:", "LAMP:")) \
                 and not t["extra"].get("internal") and not re.search(r"-\*p\d", t["id"]):   # a block's lead to
             # something not modelled (the meter CPU's gauges): the build drops it
             if power_page and t["connector"].startswith(("FUSE:", "RELAY:")):

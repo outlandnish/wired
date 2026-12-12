@@ -506,14 +506,15 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     # diodes / LEDs: one-way two-pin parts (anode A -> cathode K)
     n_d = 0
     dnames = {t["connector"]: t["extra"].get("name", "") for r in pages.values() for t in r["terminals"]
-              if t["connector"].startswith(("DIODE:", "RES:"))}
+              if t["connector"].startswith(("DIODE:", "RES:", "LAMP:"))}
     dsub = {t["connector"]: t["extra"].get("sub") for r in pages.values() for t in r["terminals"]
-            if t["connector"].startswith(("DIODE:", "RES:"))}
+            if t["connector"].startswith(("DIODE:", "RES:", "LAMP:"))}
     n_r = 0
     for cid, c in comps.items():
-        if cid.startswith("RES:"):     # resistors conduct both ways (no values in the EWD)
-            c["behavior"] = {"kind": "resistor", "sub": dsub.get(cid) or "resistor", "switches": []}
-            c["name"] = clean_name(dnames.get(cid) or "Resistor")
+        if cid.startswith(("RES:", "LAMP:")):     # resistors (and bulbs inside switches) conduct both ways
+            c["behavior"] = {"kind": "resistor", "sub": dsub.get(cid) or ("lamp" if cid.startswith("LAMP:") else "resistor"),
+                             "switches": []}
+            c["name"] = clean_name(dnames.get(cid) or ("Lamp" if cid.startswith("LAMP:") else "Resistor"))
             n_r += 1
     log(f"resistors: {n_r}")
     for cid, c in comps.items():
@@ -827,7 +828,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         del comps[cid]                               # a block left with no wired lead
     while True:          # repeat: dropping one resistor can strand its neighbour in a ladder
         deg = Counter(x for e in edges for x in (e["a"], e["b"]))
-        bad = [k for k in comps if k.startswith("RES:") and not all(deg[p] for p in comps[k]["pins"])]
+        bad = [k for k in comps if k.startswith(("RES:", "LAMP:")) and not all(deg[p] for p in comps[k]["pins"])]
         if not bad:
             break
         for cid in bad:
@@ -928,7 +929,7 @@ def find_buses(comps, nodes, edges):
                    and not re.match(rx, nodes[m]["func"])}
             members -= odd
             # a device's inner block or element (resistor, diode) is not a node on the bus
-            members = {m for m in members if not re.search(r"-\*p\d", m) and not m.startswith(("DIODE:", "RES:"))}
+            members = {m for m in members if not re.search(r"-\*p\d", m) and not m.startswith(("DIODE:", "RES:", "LAMP:"))}
             devs = sorted({comps.get(nodes[m]["connector"], {}).get("name") or nodes[m]["connector"] for m in members})
             if len(devs) < 2:
                 continue

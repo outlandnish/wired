@@ -522,3 +522,15 @@ def test_switch_tables_turned_headerless_body():
     # Park/Neutral switch: the body is the table; closed in P and N, open otherwise
     pn = positions(63, "L2")
     assert pn["P"] == pn["N"] == [["4", "5"]] and pn["other"] == []
+
+
+def test_map_light_lamp_and_slide_switch():
+    # the map light's bulb is not a relay coil; its slide switch pivots on the bulb's lead (a lamp part) and
+    # reaches DOOR (3, at rest) and ON (GND, 1)
+    w, r = links(185)
+    b = r["behaviors"]["K3"]
+    assert b["kind"] == "selector" and not b["coil"]
+    sw = b["switches"][0]
+    assert set(sw["reach"]) >= {"3", "1"} and sw["at_rest"] == ["3"]
+    assert any("LAMP:p185-1-1" in k and "K3-2" in k for k in w)
+    assert any("LAMP:p185-1-2" in k and "K3-" + sw["common"] in k for k in w)

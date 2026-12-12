@@ -91,6 +91,16 @@ def analyze(page, bodies, pins_by_body):
                 # helix ends: endpoints that appear once
                 once = [p for p in ends if sum(1 for q in ends if _d(p, q) < 0.4) == 1]
                 coils.append(once or [ends[0], ends[-1]])
+        # a "coil" inside a round outline is a bulb's filament (the map light): not a relay coil
+        globes = []
+        for g in groups.values():
+            pts = [q for c in g for q in c[2]]
+            xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+            w, h = max(xs) - min(xs), max(ys) - min(ys)
+            if 3 <= len(g) <= 6 and 6 <= w <= 22 and abs(w - h) < 2:
+                globes.append((min(xs), min(ys), max(xs), max(ys)))
+        coils = [k for k in coils if not any(gx0 < sum(e[0] for e in k) / len(k) < gx1 and gy0 < sum(e[1] for e in k) / len(k) < gy1
+                                             for gx0, gy0, gx1, gy1 in globes)]
         if not coils and not bl:
             continue
         # leads: thin lines inside the body, chained; which pin and which element each chain touches
@@ -152,6 +162,19 @@ def analyze(page, bodies, pins_by_body):
         par = [sum(1 for j in range(len(dirs)) if j != i and abs(dirs[i][0] * dirs[j][1] - dirs[i][1] * dirs[j][0]) < 0.05)
                for i in range(len(dirs))]
         bank = len(bl) >= 3 and max(par or [0]) >= 2
+        # a blade with a contact at each end: the end that sweeps more contacts is the pivot, the other is the
+        # contact it rests on (the map light's slide switch resting on DOOR)
+        def n_cands(h):
+            hx, hy = circles[h][:2]
+            L = max(_d((hx, hy), t) for t in by_hinge[h])
+            return sum(1 for ci, (cx, cy, rad) in enumerate(circles)
+                       if ci != h and 0.55 * L <= _d((cx, cy), (hx, hy)) <= 1.7 * L)
+        for h in list(by_hinge):
+            for end, other in blade_lines.get(h, []):
+                o = next((ci for ci, (cx, cy, rad) in enumerate(circles) if ci != h and _d(other, (cx, cy)) <= rad + 1.5), None)
+                if o is not None and o in by_hinge and h in by_hinge:
+                    drop = o if n_cands(h) >= n_cands(o) else h
+                    by_hinge.pop(drop, None)
         switches = []
         for hinge, tips in by_hinge.items():
             if ("c", hinge) not in pin_of_element:

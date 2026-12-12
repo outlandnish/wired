@@ -1019,6 +1019,25 @@ def extract_page(page, pno: int) -> dict:
             terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
                                       {"ctype": "part", "radius": 2.5, "name": nm, "resistor": True, "sub": sub,
                                        "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
+    # bulbs drawn inside a switch (the map light's bulb between +B and its slide switch): a load, conducting
+    # like a resistor, so the switch's pivot behind it is wired. Bulbs that are a device of their own are not.
+    from .symbols import find_lamps
+    blade_bodies = [b["rect"] for b in boxes if b.get("connector")]
+    for k, lp in enumerate(find_lamps(page)):
+        host = next((b for b in boxes if _inside_any(lp["c"], [b["rect"]], pad=0)), None)
+        if not host or not host.get("connector"):
+            continue
+        hr = host["rect"]
+        has_contacts = sum(1 for t in terminals if t.connector == host["connector"] and t.extra.get("internal")) or \
+            any(_inside_any(sg.a, [hr], pad=0) and _inside_any(sg.b, [hr], pad=0) and _axis(sg) == "d" for sg in segs)
+        if not has_contacts:
+            continue
+        conn = f"LAMP:p{pno}-{k + 1}"
+        nm = f"Lamp in {host['name'] or host['connector']}"
+        for pin, pt in zip(("1", "2"), sorted(lp["ends"], key=lambda q: (q[1], q[0]))):
+            terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
+                                      {"ctype": "part", "radius": 2.5, "name": nm, "resistor": True, "sub": "lamp",
+                                       "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
     # diodes: a two-pin part per symbol, A (anode) -> K (cathode)
     for k, dd in enumerate(diodes):
         host = next((b for b in boxes if _inside_any(dd["c"], [b["rect"]], pad=0)), None)
@@ -1803,7 +1822,8 @@ def extract_page(page, pno: int) -> dict:
             e = elem.setdefault(t.connector, {"pts": [], "word": {"led": "LED", "diode": "Diode", "photodiode": "Photodiode",
                                                                  "zener": "Zener diode"}.get(t.extra["sub"]) if t.extra.get("diode")
                                               else {"resistor": "Resistor", "variable": "Variable resistor",
-                                                    "thermistor": "Thermistor", "tapped": "Tapped resistor"}[t.extra["sub"]]})
+                                                    "thermistor": "Thermistor", "tapped": "Tapped resistor",
+                                                    "lamp": "Lamp"}[t.extra["sub"]]})
             e["pts"].append(t.xy)
     block_rects = [b["rect"] for b in boxes if b.get("block")]
     dev_pins = [t for t in terminals if t.kind == "pin" and not t.extra.get("diode") and not t.extra.get("resistor")
@@ -1856,7 +1876,7 @@ def extract_page(page, pno: int) -> dict:
                         out.add(y)
         return out
     for c, e in elem.items():
-        if c in label_of_elem or not c.startswith("RES:"):
+        if c in label_of_elem or not c.startswith(("RES:", "LAMP:")):
             continue
         for pin in ("1", "2"):
             other = reach(f"{c}-{pin}")

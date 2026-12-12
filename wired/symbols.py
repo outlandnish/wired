@@ -253,6 +253,43 @@ def find_resistors(page, segs=None):
     return out
 
 
+def find_lamps(page):
+    """Bulbs: a round outline 6-22 pt across with a filament inside, and two leads ending on the outline."""
+    g = geometry(page)
+    cs = [(c[0][0], c[0][3], c[0]) for c in g.curves]
+    uf = _UF()
+    for i, a in enumerate(cs):
+        uf.f(i)
+        for j in range(i):
+            b = cs[j]
+            if min(_dist(a[0], b[0]), _dist(a[0], b[1]), _dist(a[1], b[0]), _dist(a[1], b[1])) < 0.4:
+                uf.u(i, j)
+    groups = {}
+    for i in range(len(cs)):
+        groups.setdefault(uf.f(i), []).append(cs[i])
+    leads = [s for s in g.strokes if s.kind == "l" and s.width < 1.5]
+    out = []
+    for gp in groups.values():
+        pts = [q for c in gp for q in c[2]]
+        xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        if not (3 <= len(gp) <= 6 and 6 <= w <= 22 and abs(w - h) < 2):
+            continue
+        cx, cy, rad = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, w / 2
+        filament = any(all(_dist(q, (cx, cy)) < rad - 0.8 for q in c[0]) for c in g.curves)
+        if not filament:
+            continue
+        ends = []
+        for s in leads:
+            for q in (s.a, s.b):
+                # leads end on the outline or run through it to the filament
+                if _dist(q, (cx, cy)) < rad + 1.5 and not any(_dist(q, e) < 1 for e in ends):
+                    ends.append(q)
+        if len(ends) == 2:
+            out.append({"box": (cx - rad, cy - rad, cx + rad, cy + rad), "ends": ends, "c": (cx, cy)})
+    return out
+
+
 def _near_strokes(page, box, reach):
     """strokes within `reach` of a symbol's box but not inside it"""
     x0, y0, x1, y1 = box
