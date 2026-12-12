@@ -188,8 +188,8 @@ def analyze(page, bodies, pins_by_body):
                                and abs(l[0][0] - l[1][0]) < 0.5]
                     if len(between) >= 2 or any(_inside(l[0], r) for l in dashed):
                         ganged = True
-        if not switches and not coil_pins:
-            continue
+        if not switches:
+            continue          # a coil with no contact is a lamp filament, solenoid or motor winding
         kind = "relay" if coil_pins else ("selector" if any("reach" in s for s in switches) else "switch")
         out[conn] = {"kind": kind, "coil": coil_pins, "switches": switches, "ganged": ganged}
     return out

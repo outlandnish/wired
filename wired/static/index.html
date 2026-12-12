@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <title>wired · wiring inspector</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script src="/d3.min.js"></script>
 <style>
   :root {
     --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db;
@@ -151,10 +150,6 @@
   .sw { width: 18px; height: 8px; border-radius: 2px; border: 1px solid rgba(0,0,0,.35); display: inline-block; }
   .link { color: var(--sel); cursor: pointer; }
   .link:hover { text-decoration: underline; }
-  #graph { width: 100%; height: 300px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-  #graph text { font-size: 10px; fill: var(--ink); pointer-events: none; }
-  #graph .gl { stroke: var(--muted); stroke-opacity: .5; }
-  #graph circle { cursor: pointer; stroke: var(--panel); stroke-width: 1.5; }
   .empty { color: var(--muted); padding: 20px 14px; }
   .warn { color: var(--accent); font-size: 12px; padding: 4px 14px; }
 </style>
@@ -218,11 +213,17 @@ function setOvr(key, val) {
 let STATE = null;
 try { STATE = localStorage.getItem("wired-state") || null; } catch (e) {}
 const KEYPOS = { OFF: "LOCK", ACC: "ACC", ON: "ON", START: "START" };
+/* ECU outputs a push-start power state switches on */
+function stateDrive() {
+  const ps = G.components._power_states; if (!ps || !STATE || !ps.states) return [];
+  const st = ps.states.find(x => x.name === STATE);
+  return st ? st.drive || [] : [];
+}
 function energised(cid) {
   if (cid in OVR) return OVR[cid] === "on";
-  const ps = G.components._power_states; if (!ps || !STATE) return null;
-  const st = ps.states.find(x => x.name.startsWith(STATE === "ON" ? "ON" : STATE));
-  return st ? st.energised.includes(cid) : null;
+  if (!STATE) return null;
+  if (!SIMRES) SIMRES = simulate();
+  return !!SIMRES.rel[cid];
 }
 /* Which other pins of a device a signal can pass to, and when. */
 function throughPins(cid, entry) {
@@ -333,17 +334,16 @@ function spread(seeds, rel) {
 function simulate() {
   const rel = {}, why = {};
   const relays = Object.values(G.components).filter(c => c.behavior && c.behavior.kind === "relay");
-  // overrides are final; a power state switches its relays on, and any relay can still pull in from its coil
-  for (const c of relays) {
-    if (c.id in OVR) { rel[c.id] = OVR[c.id] === "on"; why[c.id] = "override"; }
-    else if (energised(c.id)) { rel[c.id] = true; why[c.id] = STATE; }
-  }
+  // overrides are final; every other relay pulls in from its coil
+  for (const c of relays) if (c.id in OVR) { rel[c.id] = OVR[c.id] === "on"; why[c.id] = "override"; }
   const driven = (lvl) => Object.entries(OVR).filter(([k, v]) => k.startsWith("drive:") && v === lvl).map(([k]) => k.slice(6));
   const baseG = Object.keys(G.nodes).filter(k => G.nodes[k].kind === "ground").concat(driven("low"));
   const baseS = (G.sources || []).concat(driven("high"));
   // "auto" outputs act like an ECU switching a relay coil: sink when the far side of the coil is live,
   // source when it's grounded
-  const autos = driven("auto").map(d => ({ d, o: ecuOutputs().find(x => x.driver === d) })).filter(a => a.o);
+  // plus the outputs the power state switches on (unless set by hand)
+  const autoPins = new Set(driven("auto").concat(stateDrive().filter(d => !OVR["drive:" + d])));
+  const autos = [...autoPins].flatMap(d => ecuOutputs().filter(x => x.driver === d).map(o => ({ d, o })));
   let live = new Set(), gnd = new Set(), it = 0;
   for (; it < 16; it++) {
     const srcs = baseS.concat(autos.filter(a => gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
@@ -353,7 +353,7 @@ function simulate() {
     gnd = spread(grounds, rel);
     let changed = false;
     for (const c of relays) {
-      if (c.id in why && why[c.id] !== "coil") continue;     // override or switched on by the state
+      if (why[c.id] === "override") continue;
       const [a, z] = (c.behavior.coil || []).map(p => `${c.id}-${p}`);
       const on = !!(a && z && ((live.has(a) && gnd.has(z)) || (live.has(z) && gnd.has(a))));
       if (!!rel[c.id] !== on) { rel[c.id] = on; why[c.id] = "coil"; changed = true; }
@@ -362,7 +362,7 @@ function simulate() {
   }
   const liveEdges = new Set();
   G.edges.forEach((e, i) => { if (live.has(e.a) && live.has(e.b) && conducts(i)) liveEdges.add(i); });
-  return { live, gnd, rel, why, liveEdges, iterations: it + 1 };
+  return { live, gnd, rel, why, liveEdges, autoPins, iterations: it + 1 };
 }
 function runSim() { SIMRES = SIM ? simulate() : null; }
 /* ECU pins that switch a relay coil: [{relay, coilPin, otherPin, driver}] */
@@ -412,7 +412,7 @@ function renderOpts() {
   $("#optsPanel").innerHTML = h;
   if ($("#ovrReset")) $("#ovrReset").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); renderOpts(); refreshAll(); };
   $("#stateSel").onchange = () => {
-    STATE = $("#stateSel").value || null;
+    STATE = $("#stateSel").value || null; SIM = !!STATE;
     try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
     refreshAll();
   };
@@ -592,7 +592,6 @@ function selectComp(id) {
     <div>on pages</div><div>${c.pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>
     ${behaviourHTML(c)}
     ${faceHTML(c, null)}
-    <svg id="graph"></svg>
     <div class="h">Pins (${c.pins.length})</div><table>`;
   for (const [p, r] of rows) {
     const tgt = r.ends.map(e => `${esc(e)} <span class="sub">${esc(compName(e))}</span>`).slice(0, 4).join("<br>")
@@ -604,7 +603,6 @@ function selectComp(id) {
   h += "</table>";
   $("#insp").innerHTML = h;
   bindInsp();
-  drawGraph(c, nbr);
   const first = c.pages[0];
   if (SILENT) { if (mode === "page") drawOverlay(); return; }
   if (mode === "schem") { renderSchematic(id, null); return; }
@@ -670,31 +668,6 @@ function faceHTML(c, hl) {
   return `<div class="h">Connector face${f.color ? ` · ${esc(f.color)}` : ""} <span class="sub">p${f.page}</span></div>
     <div class="face"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg></div>`;
 }
-const TYPE_COLOR = { part:"#1c7ed6", fuse:"#f08c00", relay:"#ae3ec9", jb:"#868e96", joint:"#868e96", junction:"#20c997", ground:"#495057" };
-function drawGraph(c, nbr) {
-  const svgEl = $("#graph"); if (!svgEl || !window.d3) { if (svgEl) svgEl.remove(); return; }
-  const W = svgEl.clientWidth || 380, H = 300;
-  const ids = Object.keys(nbr).slice(0, 40);
-  const nodes = [{ id: c.id, c, fx: W / 2, fy: H / 2 }, ...ids.map(id => ({ id, c: nbr[id].comp }))];
-  const links = ids.map(id => ({ source: c.id, target: id, n: nbr[id].links.length }));
-  const svg = d3.select(svgEl).attr("viewBox", `0 0 ${W} ${H}`);
-  const l = svg.append("g").selectAll("line").data(links).join("line").attr("class", "gl")
-    .attr("stroke-width", d => Math.min(1 + d.n, 6));
-  const g = svg.append("g").selectAll("g").data(nodes).join("g").style("cursor", "pointer")
-    .on("click", (e, d) => d.id !== c.id && selectComp(d.id));
-  g.append("circle").attr("r", d => d.id === c.id ? 9 : 6).attr("fill", d => TYPE_COLOR[d.c.type] || "#888");
-  g.append("text").attr("x", 9).attr("y", 3).text(d => d.id === c.id ? d.id : `${d.id} ${(d.c.name || "").slice(0, 22)}`);
-  d3.forceSimulation(nodes)
-    .force("link", d3.forceLink(links).id(d => d.id).distance(95))
-    .force("charge", d3.forceManyBody().strength(-160))
-    .force("x", d3.forceX(W / 2).strength(.04)).force("y", d3.forceY(H / 2).strength(.08))
-    .on("tick", () => {
-      nodes.forEach(n => { n.x = Math.max(8, Math.min(W - 110, n.x)); n.y = Math.max(10, Math.min(H - 10, n.y)); });
-      l.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
-      g.attr("transform", d => `translate(${d.x},${d.y})`);
-    });
-}
-
 // ------------------------------------------------------------------ schematic (node view)
 let mode = "page", schemRoot = null, schemPin = null;
 const nav = { stack: [], i: -1 };
@@ -1004,7 +977,7 @@ function renderPower() {
     const R = SIMRES;
     const relays = Object.keys(R.rel).filter(k => R.rel[k]).sort(byNum);
     h += `<div class="h">Relays energised (${relays.length})</div>` + relays.map(id =>
-      `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(id.replace("RELAY:", ""))}</span><span class="sub">${esc(R.why[id] === "coil" ? "coil powered" : R.why[id])}</span></div>`).join("");
+      `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(id.replace("RELAY:", ""))}</span><span class="sub">${esc(R.why[id] === "coil" ? (ecuOutputs().filter(o => o.relay === id && R.autoPins.has(o.driver)).map(o => (G.nodes[o.driver].func || o.driver)).join(", ") || "coil powered") : R.why[id])}</span></div>`).join("");
     const fuses = Object.values(G.components).filter(c => c.type === "fuse" && c.pins.some(p => R.live.has(p))).map(c => c.id).sort(byNum);
     h += `<details><summary>Live fuses <span class="sub">(${fuses.length})</span></summary>${fuses.map(id =>
       `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(id.replace("FUSE:", ""))}</span><span class="sub">${esc(G.components[id].rating || "")}</span></div>`).join("")}</details>`;

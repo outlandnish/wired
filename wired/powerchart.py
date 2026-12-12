@@ -164,7 +164,8 @@ def map_name(name, comps):
     m = re.match(r"^\d+(?:\.\d+)?A\s+(.*)$", n)
     cands = []
     if m:
-        cands.append("FUSE:" + m.group(1))
+        rt = n.split()[0]
+        cands += ["FUSE:" + m.group(1) + " " + rt, "FUSE:" + m.group(1)]   # same name, two ratings: "HEATER 50A"
     if n.endswith("Relay"):
         cands.append("RELAY:" + n[:-5].strip())
     for c in cands:
@@ -220,6 +221,12 @@ def parse_fuse_table(doc):
             pages = [int(t) for y, x, t in inside if x >= 470 and re.fullmatch(r"\d{1,3}", t)]
             box = max((h for h in heads if h[0] < top), default=(0, last_box))[1]   # table runs on
             name = " ".join(names)
+            if name in out and rating and out[name]["rating"] and out[name]["rating"] != rating:
+                # a second fuse of the same name with another rating (50A / 10A HEATER): key both by rating
+                first = out.pop(name)
+                out[f'{name} {first["rating"]}'] = first
+            if any(k.startswith(name + " ") and k[len(name) + 1:].endswith("A") for k in out) and rating:
+                name = f"{name} {rating}"
             e = out.setdefault(name, {"rating": rating, "box": box, "pages": []})
             e["pages"] += [p for p in pages if p not in e["pages"]]
             e["rating"] = e["rating"] or rating

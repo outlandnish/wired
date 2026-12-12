@@ -211,3 +211,41 @@ def test_buses_and_sources(tmp_path):
     assert "A76-1" in g["sources"] and "FUSE:HORN NO.1-1" not in g["sources"]   # horn fuses sit behind the relay
     ps = g["components"]["_power_states"]["relays"]
     assert set(ps["ACC"]) == {"RELAY:ACC1", "RELAY:ACC2"} and "RELAY:IG2" in ps["IG2"]
+
+
+def test_power_states_from_ecu_outputs(tmp_path):
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    ps = g["components"]["_power_states"]
+    assert ps["outputs"] == {"ACC": ["D41-4"], "IG1": ["D41-6"], "IG2": ["D48-9"], "ST": ["A35-26"]}
+    on = next(s for s in ps["states"] if s["name"] == "ON")
+    assert set(on["drive"]) == {"D41-4", "D41-6", "D48-9"}
+    # IG1 NO.4 is not ECU-driven: its coil hangs off the 10A HEATER fuse behind IG1 NO.3
+    assert "RELAY:IG1 NO.4" not in sum(ps["relays"].values(), [])
+
+
+def test_regressions_dec12(tmp_path):
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    C, N = g["components"], g["nodes"]
+    # two HEATER fuses (50A bus / 10A behind IG1 NO.3) kept apart
+    assert C["FUSE:HEATER 50A"]["rating"] == "50A" and C["FUSE:HEATER 10A"]["rating"] == "10A"
+    assert "FUSE:HEATER 10A-1" not in g["sources"]
+    # a body labelled for two connectors (H27(A) / H28(B)): its B pins are H28, not junction A10(B)
+    assert N["H28-1"]["func"] == "IG" and not any(a[0] == 273 for a in N["A10-12"]["at"])
+    # J/B busbars continue across pages: IG1 NO.3 supply lead, junction A37 bus p109 -> p110
+    assert any("RELAY:IG1 NO.3-*L1" in (e["a"], e["b"]) for e in g["edges"])
+    adj = {}
+    for e in g["edges"]:
+        adj.setdefault(e["a"], []).append(e["b"]); adj.setdefault(e["b"], []).append(e["a"])
+    seen, q = {"DELIVERY-2"}, ["DELIVERY-2"]
+    while q:
+        for x in adj.get(q.pop(), []):
+            if x not in seen:
+                seen.add(x); q.append(x)
+    assert {"A33-4", "A54-1"} <= seen
+    # code-less boxes are named, not PART:-prefixed; Main Body ECU's J/B-side pin groups with D5/D6
+    assert not [k for k in C if k.startswith("PART:")]
+    assert "D5" in C["Main Body ECU (J/B)"]["device"]
+    # bulbs / injectors are not relays
+    assert "behavior" not in C["J1"]

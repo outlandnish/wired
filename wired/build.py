@@ -140,6 +140,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             continue
         pages[pn] = extract_page(page, pn)
     log(f"extracted {len(pages)} circuit pages in {time.time() - t0:.1f}s")
+    split_same_name_fuses(pages, log)
 
     # ---- contract off-page stubs: right edge of page n  <->  left edge of page n+1
     uf = UF()
@@ -160,7 +161,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             continue
         for t in lst:
             cands = [u for u in stubs[(pn + 1, "L")] if abs(u["extra"]["y"] - t["extra"]["y"]) <= 2.5
-                     and _colors_agree(stub_color.get(t["id"]), stub_color.get(u["id"]))]
+                     and (t["extra"].get("thin") or u["extra"].get("thin")
+                          or _colors_agree(stub_color.get(t["id"]), stub_color.get(u["id"])))]
             if cands:
                 u = min(cands, key=lambda u: abs(u["extra"]["y"] - t["extra"]["y"]))
                 uf.u(t["id"], u["id"])
@@ -186,6 +188,20 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             cands = [cands[0]] if numbered <= {"1", "2"} and len(pins_seen) <= 2 else [cands[1]]
         if cands:
             alias[c] = cands[0]
+    # remaining boxes without a connector code get their drawn name as id ("DELIVERY", "Battery"). A box whose
+    # name starts with a coded device's name is that device drawn inside a J/B: "Main Body ECU +S" (the +S is
+    # pin 13's terminal name) -> "Main Body ECU (J/B)", named so it groups with D5/D6
+    dev_names = {(t.get("extra") or {}).get("name", "") for r in pages.values() for t in r["terminals"]
+                 if t["kind"] == "pin" and re.match(r"^[A-Za-z]{1,2}\d", t["connector"])}
+    dev_names.discard("")
+    part_name = {}
+    for c in part_pins:
+        if c in alias:
+            continue
+        name = c[5:]
+        base = max((d for d in dev_names if name.startswith(d + " ")), key=len, default=None)
+        alias[c] = f"{base} (J/B)" if base else name
+        part_name[alias[c]] = base or name
     for r in pages.values():
         for t in r["terminals"]:
             if t["connector"] in alias:
@@ -312,6 +328,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             c["name"] = code[5:] + " fuse"
         elif c["type"] == "relay":
             c["name"] = code[6:] + " relay"
+        elif code in part_name:
+            c["name"] = part_name[code]
         else:
             c["name"] = votes.most_common(1)[0][0] if votes else ""
         if c["type"] == "part" and re.search(r"junction connector", c["name"], re.I):
@@ -356,8 +374,13 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     from .powerchart import parse_power_chart, parse_fuse_table, map_name
     feeds = parse_power_chart(doc)
     ftable = parse_fuse_table(doc)
+
+    def fuse_id(name, info):
+        rated = f"FUSE:{name} {str(info.get('rating', '')).replace(' ', '')}"
+        return name if name.startswith("FUSE:") else ("FUSE:" + name if "FUSE:" + name in comps or rated not in comps
+                                                      else rated)
     for name, info in ftable.items():
-        cid = "FUSE:" + name
+        cid = fuse_id(name, info)
         if cid in comps:
             comps[cid].update({"rating": info["rating"], "box": info["box"], "powers_pages": info["pages"]})
     adjb = defaultdict(list)
@@ -423,7 +446,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         sys_pages[sname].add(pn)
     ft_ok, ft_miss = 0, []
     for name, info in ftable.items():
-        cid = "FUSE:" + name
+        cid = fuse_id(name, info)
         if cid not in comps:
             continue
         on = set(comps[cid]["pages"])
@@ -439,7 +462,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     # fusible links / battery, and the supply side of relay contacts fed from them
     sources = set()
     for cid, c in comps.items():
-        if re.search(r"fusible link block", c.get("name", ""), re.I) or cid.startswith("PART:Battery"):
+        if re.search(r"fusible link block", c.get("name", ""), re.I) or cid == "Battery":
             sources.update(c["pins"])
     top = {"Battery", "140A ALT", "80A MAIN"}
     children = defaultdict(set)
@@ -456,6 +479,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             continue
         c = comps[C]
         if c["type"] == "fuse":
+            if any((x.get("id") or "").startswith("RELAY:") for x in c.get("fed_from", [])):
+                continue                                    # also listed behind a relay (HEATER via IG1 NO.3)
             sources.update(c["pins"])                       # a fuse conducts: either side will do
         elif c["type"] == "relay":
             b = c.get("behavior") or {}
@@ -471,7 +496,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             sources.update(p for p in c["pins"] if not p.endswith("-*"))
     log(f"power sources: {len(sources)} battery-live pins")
     power_check = {"unconfirmed_feeds": unconfirmed, "fuse_system_missing": ft_miss,
-                   "fuses_not_in_graph": sorted(n for n in ftable if "FUSE:" + n not in comps)}
+                   "fuses_not_in_graph": sorted(n for n, i in ftable.items() if fuse_id(n, i) not in comps)}
     sources_list = sources
 
     # group multi-connector devices (ECM = A33..A36) by shared name
@@ -735,6 +760,8 @@ def find_buses(comps, nodes, edges):
     return merged
 
 
+ROLE_FUNCS = {"ACCD": "ACC", "IG1D": "IG1", "IG2D": "IG2", "STA": "ST"}   # power-control ECU outputs
+
 IGN_POSITIONS = [   # key positions vs terminal names (typical Toyota/Subaru key switch)
     ("LOCK", {}),
     ("ACC", {"AM1": ["ACC"]}),
@@ -799,28 +826,58 @@ def add_states(comps, nodes, edges, log):
                 b["positions"] = pos
                 b["positions_source"] = "inferred from terminal names (AM/ACC/IG/ST); check the repair manual's switch continuity table"
                 n_pos += 1
-    # relay-driven power states (push-button start): which ignition relays exist and who drives their coils
-    power = defaultdict(list)
+    # relay-driven power states (push-button start). Each ignition relay's role comes from the name of the ECU
+    # output that drives its coil (ACCD -> ACC, IG1D -> IG1, IG2D -> IG2, STA -> ST). Relays whose coils are fed
+    # from those circuits (e.g. IG1 NO.4 off the HEATER fuse, IGS off the IG2 fuse) are left to the simulation.
+    outputs, driven = defaultdict(set), defaultdict(set)
     for cid, c in comps.items():
-        if c.get("type") != "relay" or "behavior" not in c:
+        b = c.get("behavior") or {}
+        if c.get("type") != "relay" or b.get("kind") != "relay":
             continue
-        nm = cid.split(":", 1)[1].upper()
-        role = ("ACC" if nm.startswith("ACC") else
-                "IG1" if nm == "IGS" or nm.startswith("IG1") else
-                "IG2" if nm.startswith("IG2") else
-                "ST" if nm in ("ST", "ST NO.1") else None)
-        if role:
-            power[role].append(cid)
-    if power:
-        states = [("OFF", []), ("ACC", ["ACC"]), ("ON (IG)", ["ACC", "IG1", "IG2"]), ("START", ["IG1", "IG2", "ST"])]
-        comps.setdefault("_power_states", {"id": "_power_states", "type": "meta", "pins": [], "pages": [],
-                                           "name": "Power states"})
-        comps["_power_states"]["relays"] = {k: sorted(v) for k, v in power.items()}
-        comps["_power_states"]["states"] = [{"name": n, "energised": sorted(c for r in rs for c in power.get(r, []))}
-                                            for n, rs in states]
-        comps["_power_states"]["source"] = ("relay roles inferred from relay names (ACC* / IG1*, IGS / IG2 / ST); "
-                                            "which ECU drives each coil is read from the drawings")
+        for pin, ds in b.get("coil_drivers", {}).items():
+            for d in ds:
+                role = ROLE_FUNCS.get(func(d))
+                if role and nodes.get(d, {}).get("ctype") not in ("jb", "joint", "junction", "relay", "fuse") \
+                        and not comps.get(nodes[d]["connector"], {}).get("behavior"):
+                    outputs[role].add(d)
+                    driven[role].add(cid)
+    if outputs:
+        states = [("OFF", []), ("ACC", ["ACC"]), ("ON", ["ACC", "IG1", "IG2"]), ("START", ["IG1", "IG2", "ST"])]
+        ps = comps.setdefault("_power_states", {"id": "_power_states", "type": "meta", "pins": [], "pages": [],
+                                                "name": "Power states"})
+        ps["outputs"] = {k: sorted(v) for k, v in outputs.items()}
+        ps["relays"] = {k: sorted(v) for k, v in driven.items()}
+        ps["states"] = [{"name": n, "roles": rs, "drive": sorted(p for r in rs for p in outputs.get(r, ()))}
+                        for n, rs in states]
+        ps["source"] = ("roles from the ECU output names on the coil lines (ACCD/IG1D/IG2D/STA); which outputs are on "
+                        "in each mode is the usual Toyota power-mode logic (ACC cut while cranking), not in the EWD")
+        power = ps["relays"]
+    else:
+        power = {}
     log(f"states: {n_pos} key switch position tables, power-state relays {dict(power)}")
+
+
+def split_same_name_fuses(pages, log):
+    """Two fuses can share a name (50A HEATER on the engine-room bus, 10A HEATER behind IG1 NO.3): where a fuse id
+    is drawn with different ratings, the rating becomes part of the id on each page that shows one."""
+    seen = defaultdict(lambda: defaultdict(set))
+    for pn, r in pages.items():
+        for t in r["terminals"]:
+            c = t.get("connector") or ""
+            m = re.match(r"^(\d+(?:\.\d+)?A)\s", (t.get("extra") or {}).get("name", "") or "")
+            if c.startswith("FUSE:") and m:
+                seen[c][m.group(1)].add(pn)
+    for c, rts in seen.items():
+        if len(rts) < 2:
+            continue
+        for rt, pns in rts.items():
+            for pn in pns:
+                if sum(pn in v for v in rts.values()) > 1:
+                    continue
+                txt = re.sub(r'"' + re.escape(c) + r'-(\d+|\*[A-Z]*\d*)"', lambda m: f'"{c} {rt}-{m.group(1)}"',
+                             json.dumps(pages[pn])).replace(f'"{c}"', f'"{c} {rt}"')
+                pages[pn] = json.loads(txt)
+        log(f"fuse {c} drawn with ratings {sorted(rts)}: split by rating")
 
 
 def _colors_agree(a, b):

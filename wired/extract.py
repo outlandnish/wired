@@ -443,6 +443,18 @@ def extract_page(page, pno: int) -> dict:
             continue
         box_lab[bi] = labels[li]
         used_lab.add(li)
+    # a body drawn for two connectors (e.g. "H27(A)" and "H28(B)" stacked beside one box): the left-over label's
+    # letters also belong to that body
+    box_codes = {bi: list(lab["codes"]) for bi, lab in box_lab.items()}
+    for li, lab in enumerate(labels):
+        if li in used_lab:
+            continue
+        near = [(d, bi) for d, bi, lj in pairs if lj == li]
+        if near:
+            bi = min(near)[1]
+            have = {l for _, l in box_codes.get(bi, [])}
+            if all(l and l not in have for _, l in lab["codes"]):
+                box_codes.setdefault(bi, []).extend(lab["codes"])
 
     def box_label(r):
         return box_lab.get(blue.index(r))
@@ -473,7 +485,15 @@ def extract_page(page, pno: int) -> dict:
     def box_name(r):
         bi = blue.index(r)
         parts = sorted(name_owner.get(bi, []), key=lambda t: (round(t.bbox[1]), t.bbox[0]))
-        return norm_dash(" ".join(p.text for p in parts)).replace(". ", ".")
+        name = norm_dash(" ".join(p.text for p in parts)).replace(". ", ".")
+        if parts and not re.match(r"^\d+(?:\.\d+)?A\s", name):
+            # fuse rating on its own line just above the name ("50A" over "HEATER")
+            p0 = parts[0]
+            for u in small:
+                if re.fullmatch(r"\d+(?:\.\s?\d+)?\s?A", u.text.strip()) and abs(u.bbox[0] - p0.bbox[0]) < 3 \
+                        and 0 < p0.bbox[1] - u.bbox[1] < 10:
+                    return re.sub(r"\s", "", u.text) + " " + name
+        return name
 
     def classify_named(name):
         n = name
@@ -496,6 +516,14 @@ def extract_page(page, pno: int) -> dict:
         else:
             cid, nm = classify_named(box_name(r))
             boxes.append({"rect": r, "connector": cid or None, "name": nm})
+    # two fuses of one name but different ratings on one page (50A HEATER, 10A HEATER): keep them apart
+    by_fuse = {}
+    for b in boxes:
+        if (b["connector"] or "").startswith("FUSE:"):
+            by_fuse.setdefault(b["connector"], set()).add(b["name"].split()[0])
+    for b in boxes:
+        if len(by_fuse.get(b["connector"], ())) > 1:
+            b["connector"] = f'{b["connector"]} {b["name"].split()[0]}'
 
     # --- pin labels: number + optional code to its right on same line
     pins = []
@@ -553,8 +581,8 @@ def extract_page(page, pno: int) -> dict:
             return None
         # a pin sitting on a component body belongs to that body's label
         body = min(range(len(blue)), key=lambda bi: _rect_dist(near, blue[bi]), default=None)
-        if body is not None and _rect_dist(near, blue[body]) <= 8 and body in box_lab:
-            for code, l2 in box_lab[body]["codes"]:
+        if body is not None and _rect_dist(near, blue[body]) <= 22 and body in box_codes:
+            for code, l2 in box_codes[body]:
                 if l2 == letter:
                     return code
         return min(cands, key=lambda c: _rect_dist(near, c[1]["block"]))[0]
@@ -737,8 +765,8 @@ def extract_page(page, pno: int) -> dict:
             return False
         if any(_dist(p, c) <= 10.0 for c in passthru):
             return False
-        if _inside_any(p, [b["rect"] for b in boxes], pad=1.5):
-            return False          # lead disappearing into a component body
+        if _inside_any(p, [b["rect"] for b in boxes], pad=1.5) and 47 < p[0] < 545:
+            return False          # lead disappearing into a component body (a body cut by the page edge continues)
         for sj, s2 in enumerate(segs):
             if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP:
                 return False
@@ -926,10 +954,13 @@ def extract_page(page, pno: int) -> dict:
             for e, p in enumerate((segs[si].a, segs[si].b)):
                 if (si, e) in end_used or not is_free_end(si, p):
                     continue
-                if (p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2:
-                    side = "L" if p[0] <= EDGE_LEFT else "R"
+                # harness wires leave the page past the edge margins; thin J/B busbar leads run right to the
+                # page border (a relay's supply lead continuing from the facing page)
+                if ((p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2) or (real and (p[0] <= 47 or p[0] >= 545)):
+                    side = "L" if p[0] < 300 else "R"
                     terminals.append(Terminal(f"p{pno}:{side}{round(p[1])}", "offpage", p,
-                                              extra={"side": side, "y": round(p[1], 1)}))
+                                              extra={"side": side, "y": round(p[1], 1),
+                                                     "thin": segs[si].width < 2}))
                     extra_terms.add(len(terminals) - 1)
                     term_segs.setdefault(len(terminals) - 1, set()).add(si)
                     continue

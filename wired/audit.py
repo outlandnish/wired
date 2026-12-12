@@ -26,7 +26,14 @@ def audit(graph_path, limit=12):
       if len(cols) > 1:
           ks = list(cols)
           # colours seen only under mutually exclusive options are legitimate variants
-          excl = all(not any(compatible(x, y) for x in conds[ks[i]] for y in conds[ks[j]])
+          # ...or drawn side by side on one page as exclusive options (other pages showing one variant only)
+          bypage = collections.defaultdict(lambda: collections.defaultdict(list))
+          for e in wires:
+              bypage[e["page"]][e["color"]].append({f: v for f, v in e.get("cond", [])})
+          def split_on_page(a, b):
+              return any(pc.get(a) and pc.get(b) and all(x and y and not compatible(x, y) for x in pc[a] for y in pc[b])
+                         for pc in bypage.values())
+          excl = all(not any(compatible(x, y) for x in conds[ks[i]] for y in conds[ks[j]]) or split_on_page(ks[i], ks[j])
                      for i in range(len(ks)) for j in range(i + 1, len(ks)))
           if excl:
               issues["variant colours (ok)"].append((nid, dict((k, sorted(v)) for k, v in cols.items())))
