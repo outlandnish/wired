@@ -197,3 +197,17 @@ def test_unnumbered_relay_leads_57():
     r = behaviors(57)
     b = r["behaviors"]["RELAY:IG1 NO.1"]
     assert b["kind"] == "relay" and len(b["coil"]) == 2 and b["switches"][0]["no"]
+
+
+def test_buses_and_sources(tmp_path):
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    buses = {b["name"]: set(b["devices"]) for b in g["buses"]}
+    assert len(buses["CAN"]) == 12 and {"ECM", "Main Body ECU", "DLC3"} <= buses["CAN"]
+    lin = [d for n, d in buses.items() if n.startswith("LIN")]
+    assert {"Certification ECU Assembly", "ID Code Box", "IGN1 Steering Lock Actuator Assembly"} in lin
+    assert {"Main Body ECU", "Power Window Regulator Master Switch Assembly"} in lin
+    assert {"ECM", "ID Code Box", "Main Body ECU", "Certification ECU Assembly"} <= buses["Immobiliser"]
+    assert "A76-1" in g["sources"] and "FUSE:HORN NO.1-1" not in g["sources"]   # horn fuses sit behind the relay
+    ps = g["components"]["_power_states"]["relays"]
+    assert set(ps["ACC"]) == {"RELAY:ACC1", "RELAY:ACC2"} and "RELAY:IG2" in ps["IG2"]

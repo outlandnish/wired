@@ -47,8 +47,16 @@ uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on firs
   fusible links, fuses, relay contacts and switch positions. Relays follow the power state or your override, and
   otherwise energise when their coil sees power and ground (repeated until nothing changes). It lists
   energised relays, live fuses, powered devices and which CAN nodes have power, draws live wires red on the
-  page, and marks live (●) and ground (⏚) pins. ECU logic isn't modelled: a relay an ECU drives (e.g. the
-  ECM's STA → ST relay) only switches if you set it. Battery-live points come from the power chart.
+  page, and marks live (●) and ground (⏚) pins. Battery-live points come from the power chart.
+  - **Buses**: CAN (12 nodes), LIN (Certification ECU ↔ ID Code Box ↔ steering lock; Main Body ECU ↔ power
+    window master switch), the immobiliser line, the airbag sensor chain, transponder lines and the TC
+    diagnostic line, each listed with which members have power. A device view lists its buses.
+  - **ECU outputs**: ECU decisions aren't modelled, so you trigger them. **ECU outputs → relays** lists the 39
+    ECU pins that switch a relay coil (STA, STAR, SSHUT, FAN1/2, IG1D, IG2D, ACCD, HRLY…). A triggered output
+    switches whichever way completes the coil, sinking it if the far side is live and sourcing it if that side
+    is grounded. Any device pin can also be driven high or low by hand from its inspector.
+    Example: ON → trigger ECM `STA` → close the clutch start switch `A20` → the ST relay pulls in and the
+    starter `B1-1` goes live.
 - Left panel browses pages by system (from the PDF bookmarks). Use `←`/`→` to change page and `/` to search.
 - Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`, and add `&view=schem` to open the schematic.
 

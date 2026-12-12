@@ -614,6 +614,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             n["func"] = f.most_common(1)[0][0]
 
     add_states(comps, nodes, edges, log)
+    buses = find_buses(comps, nodes, edges)
+    log("buses: " + ", ".join(f"{b['name']} ({len(b['devices'])} devices)" for b in buses))
 
     page_info = {pn: {"title": r["title"], "system": sysmap.get(pn, ""), "warnings": r["warnings"],
                       "cond": page_cond[pn], "variants": r.get("variants", {})}
@@ -631,6 +633,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "shields": shields,
         "power_check": power_check,
         "sources": sorted(sources),
+        "buses": buses,
     }
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "graph.json"), "w") as f:
@@ -657,6 +660,79 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         f"{stats['splice']} splices, {stats['offpage']} unmatched/joined edge stubs, "
         f"{stats['end']} loose ends  ({time.time() - t0:.1f}s)")
     return graph
+
+
+BUS_KINDS = [   # signal (pin function) patterns -> bus kind
+    ("CAN", r"^CAN[HL]\d?$|^CA\d?[HL]$"),
+    ("LIN", r"^LIN\d*$"),
+    ("Immobiliser", r"^(IMO|IMI|EGIO)\d*$"),
+    ("Airbag sensor", r"^BUS(IN|OUT)$"),
+    ("Transponder", r"^TXCT$"),
+    ("Diagnostic", r"^(TC|SIL|TS)$"),
+]
+
+
+def find_buses(comps, nodes, edges):
+    """Group communication pins into buses: each bus is one net (through splices / J/B / joints)."""
+    adj = defaultdict(list)
+    for e in edges:
+        if e["kind"] in ("wire", "jb", "internal", "ref"):
+            adj[e["a"]].append(e["b"]); adj[e["b"]].append(e["a"])
+    PASS = ("jb", "joint", "junction")
+
+    def net(pin):
+        seen, q, ends = {pin}, [pin], {pin}
+        while q:
+            cur = q.pop()
+            for nx in adj[cur]:
+                if nx in seen:
+                    continue
+                seen.add(nx)
+                m = nodes.get(nx, {})
+                if m.get("kind") == "pin" and m.get("ctype") not in PASS:
+                    ends.add(nx)
+                elif m.get("kind") != "ground":
+                    q.append(nx)
+        return ends
+    out, done = [], set()
+    for kind, rx in BUS_KINDS:
+        for nid, n in sorted(nodes.items()):
+            f = n.get("func", "")
+            if n.get("kind") != "pin" or not re.match(rx, f) or nid in done:
+                continue
+            members = net(nid)
+            done |= members
+            devs = sorted({comps.get(nodes[m]["connector"], {}).get("name") or nodes[m]["connector"] for m in members})
+            if len(devs) < 2:
+                continue
+            line = f if kind != "CAN" else ("CANH" if f.startswith("CANH") or f.endswith("H") else "CANL")
+            out.append({"kind": kind, "line": line, "pins": sorted(members), "devices": devs})
+    # name them; CAN high/low halves of the same bus merge by shared devices
+    merged = []
+    for b in out:
+        if b["kind"] == "Diagnostic" and "DLC3" not in b["devices"]:
+            continue                       # "TC" on the meter/clock/radio is an illumination signal
+        twin = next((m for m in merged if m["kind"] == b["kind"] and b["kind"] in ("CAN", "Airbag sensor")
+                     and set(m["devices"]) & set(b["devices"])), None)
+        if twin:
+            twin["pins"] = sorted(set(twin["pins"]) | set(b["pins"]))
+            twin["devices"] = sorted(set(twin["devices"]) | set(b["devices"]))
+            twin["lines"] = sorted(set(twin["lines"]) | {b["line"]})
+            # merging can make earlier separate segments overlap: fold them in too
+            for other in [m for m in merged if m is not twin and m["kind"] == twin["kind"]
+                          and set(m["devices"]) & set(twin["devices"])]:
+                twin["pins"] = sorted(set(twin["pins"]) | set(other["pins"]))
+                twin["devices"] = sorted(set(twin["devices"]) | set(other["devices"]))
+                merged.remove(other)
+        else:
+            merged.append(dict(b, lines=[b["line"]]))
+    counts = Counter()
+    for b in merged:
+        counts[b["kind"]] += 1
+        n = counts[b["kind"]]
+        b["name"] = b["kind"] + (f" {n}" if sum(1 for x in merged if x["kind"] == b["kind"]) > 1 else "")
+        b.pop("line", None)
+    return merged
 
 
 IGN_POSITIONS = [   # key positions vs terminal names (typical Toyota/Subaru key switch)

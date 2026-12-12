@@ -73,6 +73,8 @@
   svg .livep { fill: none; stroke: #e03131; stroke-width: 6; stroke-opacity: .35; stroke-linecap: round; }
   .sn.live rect { stroke: #e03131; stroke-width: 2; }
   .lv { color: #e03131; } .gd { color: var(--sel); }
+  .trig { font: 10px var(--mono) !important; padding: 1px 6px !important; }
+  .trig.on { background: #e03131 !important; color: #fff !important; border-color: #e03131 !important; }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .seg button { border: 0 !important; border-radius: 0 !important; }
   .seg button.on { background: var(--accent) !important; color: #fff !important; }
@@ -331,26 +333,60 @@ function spread(seeds, rel) {
 function simulate() {
   const rel = {}, why = {};
   const relays = Object.values(G.components).filter(c => c.behavior && c.behavior.kind === "relay");
-  for (const c of relays) { const e = energised(c.id); if (e !== null) { rel[c.id] = e; why[c.id] = c.id in OVR ? "override" : STATE; } }
-  const grounds = Object.keys(G.nodes).filter(k => G.nodes[k].kind === "ground");
-  let live, gnd, it = 0;
-  for (; it < 12; it++) {
-    live = spread(G.sources || [], rel);
+  // overrides are final; a power state switches its relays on, and any relay can still pull in from its coil
+  for (const c of relays) {
+    if (c.id in OVR) { rel[c.id] = OVR[c.id] === "on"; why[c.id] = "override"; }
+    else if (energised(c.id)) { rel[c.id] = true; why[c.id] = STATE; }
+  }
+  const driven = (lvl) => Object.entries(OVR).filter(([k, v]) => k.startsWith("drive:") && v === lvl).map(([k]) => k.slice(6));
+  const baseG = Object.keys(G.nodes).filter(k => G.nodes[k].kind === "ground").concat(driven("low"));
+  const baseS = (G.sources || []).concat(driven("high"));
+  // "auto" outputs act like an ECU switching a relay coil: sink when the far side of the coil is live,
+  // source when it's grounded
+  const autos = driven("auto").map(d => ({ d, o: ecuOutputs().find(x => x.driver === d) })).filter(a => a.o);
+  let live = new Set(), gnd = new Set(), it = 0;
+  for (; it < 16; it++) {
+    const srcs = baseS.concat(autos.filter(a => gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
+    const grounds = baseG.concat(autos.filter(a => live.has(a.o.otherPin)).map(a => a.d));
+    const prevL = live.size, prevG = gnd.size;
+    live = spread(srcs, rel);
     gnd = spread(grounds, rel);
     let changed = false;
     for (const c of relays) {
-      if (c.id in why && why[c.id] !== "coil") continue;
+      if (c.id in why && why[c.id] !== "coil") continue;     // override or switched on by the state
       const [a, z] = (c.behavior.coil || []).map(p => `${c.id}-${p}`);
       const on = !!(a && z && ((live.has(a) && gnd.has(z)) || (live.has(z) && gnd.has(a))));
       if (!!rel[c.id] !== on) { rel[c.id] = on; why[c.id] = "coil"; changed = true; }
     }
-    if (!changed) break;
+    if (!changed && live.size === prevL && gnd.size === prevG) break;
   }
   const liveEdges = new Set();
   G.edges.forEach((e, i) => { if (live.has(e.a) && live.has(e.b) && conducts(i)) liveEdges.add(i); });
   return { live, gnd, rel, why, liveEdges, iterations: it + 1 };
 }
 function runSim() { SIMRES = SIM ? simulate() : null; }
+/* ECU pins that switch a relay coil: [{relay, coilPin, otherPin, driver}] */
+let _ecuOut = null;
+function ecuOutputs() {
+  if (_ecuOut) return _ecuOut;
+  const out = [];
+  for (const c of Object.values(G.components)) {
+    const b = c.behavior; if (c.type !== "relay" || !b || b.kind !== "relay" || (b.coil || []).length !== 2) continue;
+    for (const [p, ds] of Object.entries(b.coil_drivers || {})) {
+      if (ds.length > 4) continue;                                  // shared supply / ground net, not a control line
+      for (const d of ds) {
+        const dn = G.nodes[d] || {}, dc = G.components[dn.connector] || {};
+        if (dn.kind !== "pin" || !["part", "junction"].includes(dc.type) || !dn.func || dc.behavior) continue;  // named ECU pin
+        out.push({ relay: c.id, coilPin: `${c.id}-${p}`, otherPin: `${c.id}-${b.coil.find(x => x !== p)}`, driver: d });
+      }
+    }
+  }
+  return (_ecuOut = out.sort((a, b) => byNum(a.relay, b.relay)));
+}
+function trigger(o) {
+  const key = "drive:" + o.driver;
+  setOvr(key, OVR[key] ? null : "auto");     // the ECU switches the coil whichever way completes it
+}
 
 function edgeOK(ei) {
   const c = G.edges[ei].cond; if (!c) return true;
@@ -363,7 +399,7 @@ function renderOpts() {
     <select id="stateSel"><option value="">any</option>${["OFF", "ACC", "ON", "START"].map(x =>
       `<option value="${x}" ${STATE === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
     ${Object.keys(OVR).length ? `<div class="row"><span>${Object.keys(OVR).length} state override${Object.keys(OVR).length > 1 ? "s" : ""}: ${
-      esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "")} ${v}`).join(", "))}</span><button id="ovrReset" class="nav">reset</button></div>` : ""}
+      esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "").replace(/^drive:/, "")} ${v}`).join(", "))}</span><button id="ovrReset" class="nav">reset</button></div>` : ""}
     <div class="h">Options</div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
@@ -507,6 +543,8 @@ function selectPin(nid, stay) {
     ${c && c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
     <div>component</div><div>${c ? `<span class="link" data-comp="${esc(c.id)}">${esc(c.id)}</span>` : "—"}</div>
     ${shieldRow(r.edges)}
+    ${c && ["part", "junction"].includes(c.type) ? `<div>drive</div><div>${segCtl("drive:" + nid, [["", "—"], ["high", "high"], ["low", "low"]].concat(ecuOutputs().some(o => o.driver === nid) ? [["auto", "auto"]] : []), OVR["drive:" + nid])}</div>` : ""}
+    ${SIMRES ? `<div>state</div><div>${SIMRES.live.has(nid) ? '<span class="lv">● live</span>' : SIMRES.gnd.has(nid) ? '<span class="gd">⏚ ground</span>' : '<span class="sub">no power</span>'}</div>` : ""}
     <div>on pages</div><div>${pgs.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ") || "—"}</div></div></div>
     ${faceHTML(c, nid)}
     <div class="h">Connects to (${r.ends.length})</div><table>`;
@@ -979,11 +1017,17 @@ function renderPower() {
     }
     h += `<details open><summary>Powered devices <span class="sub">(${pow.length})</span></summary>${pow.sort(byNum).map(n =>
       `<div class="item" data-dev="${esc(n)}"><span class="sub" style="color:var(--ink)">⚡ ${esc(n)}</span></div>`).join("")}</details>`;
-    // CAN: devices with a CANH pin, powered or not
-    const can = {};
-    for (const [nid, n] of Object.entries(G.nodes)) if (n.func === "CANH") { const c = G.components[n.connector]; if (c) can[c.name || c.id] = can[c.name || c.id] || pow.includes(c.name || c.id); }
-    h += `<details open><summary>CAN bus <span class="sub">(${Object.values(can).filter(Boolean).length}/${Object.keys(can).length} on)</span></summary>${
-      Object.entries(can).sort().map(([n, on]) => `<div class="item" data-dev="${esc(n)}"><span class="sub" style="color:${on ? "var(--ink)" : "var(--muted)"}">${on ? "●" : "○"} ${esc(n)}</span></div>`).join("")}</details>`;
+    for (const bus of G.buses || []) {
+      const on = bus.devices.filter(n => pow.includes(n)).length;
+      h += `<details ${bus.kind === "CAN" || bus.kind === "LIN" ? "open" : ""}><summary>${esc(bus.name)} <span class="sub">${esc(bus.lines.join("/"))} · ${on}/${bus.devices.length} powered</span></summary>${
+        bus.devices.map(n => { const p = pow.includes(n); return `<div class="item" data-dev="${esc(n)}"><span class="sub" style="color:${p ? "var(--ink)" : "var(--muted)"}">${p ? "●" : "○"} ${esc(n)}</span></div>`; }).join("")}</details>`;
+    }
+    const outs = ecuOutputs();
+    h += `<details open><summary>ECU outputs → relays <span class="sub">(${outs.length})</span></summary>${outs.map((o, i) => {
+      const dn = G.nodes[o.driver] || {}, on = !!OVR["drive:" + o.driver], en = R.rel[o.relay];
+      return `<div class="item"><button class="nav trig ${on ? "on" : ""}" data-trig="${i}">${on ? esc(OVR["drive:" + o.driver]) : "trigger"}</button>
+        <span class="code">${esc(o.driver)}${dn.func ? " " + esc(dn.func) : ""}</span><span class="sub">→ ${esc(o.relay.replace("RELAY:", ""))}${en ? " ⚡" : ""}</span></div>`;
+    }).join("")}</details>`;
     const ov = Object.keys(OVR).length;
     if (ov) h += `<div class="card sub">${ov} manual override${ov > 1 ? "s" : ""} · <span class="link" id="ovrReset2">reset</span></div>`;
   }
@@ -997,6 +1041,8 @@ function renderPower() {
   });
   $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
   $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
+  const outsNow = ecuOutputs();
+  $("#left").querySelectorAll("[data-trig]").forEach(b => b.onclick = ev => { ev.stopPropagation(); trigger(outsNow[+b.dataset.trig]); renderPower(); });
   if ($("#ovrReset2")) $("#ovrReset2").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); refreshAll(); renderPower(); };
 }
 
@@ -1057,7 +1103,9 @@ function selectDevice(name) {
   sel = { id: codes[0], ends: [] }; hlEdges = new Set();
   const pages = [...new Set(codes.flatMap(id => G.components[id].pages))].sort((a, b) => a - b);
   let h = `<div class="card"><h2>${esc(name)}</h2><div class="name">${codes.map(id => `<span class="link" data-comp="${esc(id)}">${esc(id)}</span>`).join(", ")}</div>
-    <div class="kv"><div>pages</div><div>${pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>`;
+    <div class="kv"><div>pages</div><div>${pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>
+    ${(G.buses || []).filter(bs => bs.devices.includes(name)).length ? `<div>buses</div><div>${(G.buses || []).filter(bs => bs.devices.includes(name)).map(bs =>
+      `${esc(bs.name)} <span class="sub">(${esc(bs.devices.filter(d => d !== name).slice(0, 3).join(", "))}${bs.devices.length > 4 ? "…" : ""})</span>`).join("<br>")}</div>` : ""}</div></div>`;
   for (const id of codes) {
     const c = G.components[id];
     for (const p of c.pins) net(p).edges.forEach(e => hlEdges.add(e));
