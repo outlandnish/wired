@@ -1554,11 +1554,11 @@ def extract_page(page, pno: int) -> dict:
                         best = tb or ta
                         if best:
                             break
-            if best is not None:
-                drain = best
+            if best is not None and (drain is None or best.id != drain.id):
+                # a shield may be drained at both ends (p123: to AL1 above and to the module's own pin below)
                 wires.append(Wire(sh_id, best.id, "", "drain",
                                   [[round(v, 1) for v in (*a, *b)] for a, b in dl]))
-                break
+                drain = drain or best
         if drain is None:
             warnings.append(f"shield {sh_id} drain not found")
 
@@ -1673,6 +1673,22 @@ def extract_page(page, pno: int) -> dict:
             behaviors[conn]["tables"] = tables
     except Exception as ex:
         warnings.append(f"switch table analysis failed: {ex}")
+
+    # pin labels stacked on one lead end for two variants ("1 (A) (*5)" over "12 (B) (*4)"): the same wire
+    # lands on whichever connector the car has, so the unwired one gets a copy of the wired one's wire
+    from dataclasses import replace as _replace
+    wired_ids = {x for w in wires for x in (w.a, w.b)}
+    pin_t = [t for t in terminals if t.kind == "pin" and not t.extra.get("diode") and not t.extra.get("resistor")
+             and not t.extra.get("internal") and not t.extra.get("unnumbered")]
+    for q in pin_t:
+        if q.id in wired_ids:
+            continue
+        sib = [t for t in pin_t if t.id in wired_ids and t.connector != q.connector
+               and abs(t.xy[0] - q.xy[0]) < 1.5 and 0 < abs(t.xy[1] - q.xy[1]) <= 11]
+        if len(sib) == 1:
+            for w in [w for w in wires if sib[0].id in (w.a, w.b)]:
+                wires.append(_replace(w, a=q.id if w.a == sib[0].id else w.a, b=q.id if w.b == sib[0].id else w.b))
+            wired_ids.add(q.id)
 
     # an LED / diode / resistor inside a device named by its own label ("SPORT", "Driver's Seat Belt") rather
     # than "LED in Combination Meter Assembly"; a resistor wired only to such a labelled element shares its label

@@ -12,6 +12,7 @@ Whole graph:
 from __future__ import annotations
 
 import json
+import re
 import math
 from collections import Counter, defaultdict
 
@@ -47,7 +48,8 @@ def page_coverage(page, pno, power_page=False):
         wired[w["b"]] += 1
     for t in r["terminals"]:
         if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith(("DIODE:", "RES:")) \
-                and not t["extra"].get("internal"):
+                and not t["extra"].get("internal") and not re.search(r"-\*p\d", t["id"]):   # a block's lead to
+            # something not modelled (the meter CPU's gauges): the build drops it
             if power_page and t["connector"].startswith(("FUSE:", "RELAY:")):
                 continue      # Power Source pages: fuse / relay outputs end in a short lead on purpose
             out["lonely_pins"].append(t["id"])

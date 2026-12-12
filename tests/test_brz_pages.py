@@ -456,3 +456,15 @@ def test_element_labels():
     assert "SPORT resistor in Combination Meter Assembly" in names.values()
     # elements with no label of their own, or on a shared node, keep the generic name
     assert "Diode in Combination Meter Assembly" in names.values()
+
+
+def test_stacked_variant_pins_and_double_drains():
+    # "1 (A) (*5)" over "12 (B) (*4)": the wire lands on both variants' pins
+    w, r = links(186)
+    assert frozenset(("H27-1", "p186:S0")) in w and frozenset(("H28-12", "p186:S0")) in w
+    assert frozenset(("H28-5", "HD1-34")) in w and frozenset(("H27-3", "HD1-34")) in w
+    # a shield drained at both ends (p123: to AL1-22 and to the module's own pin A19-19)
+    w, r = links(123)
+    drains = {(x["a"], x["b"]) for x in w.values() if x["kind"] == "drain"}
+    sh = {a for a, b in drains if b == "A19-19"}
+    assert sh and any((s, "AL1-22") in drains for s in sh)
