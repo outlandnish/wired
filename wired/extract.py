@@ -204,57 +204,65 @@ def read_texts(page) -> list[Text]:
     return out
 
 
+_geo_cache = {}
+
+
+def geometry(page):
+    """the page's drawing, read once (see geometry.py)"""
+    from .geometry import Geometry
+    key = (id(page.parent), page.number)
+    if key not in _geo_cache:
+        if len(_geo_cache) > 4:
+            _geo_cache.clear()
+        _geo_cache[key] = Geometry(page)
+    return _geo_cache[key]
+
+
 def read_geometry(page):
-    segs, blue, gray, short, outlined, tiny, hair = [], [], [], [], [], [], []
+    segs, short, tiny, hair = [], [], [], []
     global small_boxes
-    small_boxes = []
     body_poly.clear()
-    for g in page.get_drawings():
-        fill, col, w = g.get("fill"), g.get("color"), g.get("width") or 0
-        r = tuple(g["rect"])
-        if fill is not None and _close(fill, BLUE_FILL):
-            blue.append(r)
-            ls = [it for it in g["items"] if it[0] == "l"]
-            if len(ls) > 4:            # notched / L-shaped body: keep its outline for "inside" tests
-                body_poly[r] = [(it[1].x, it[1].y) for it in ls]
-        if fill is not None and _close(fill, GRAY_FILL):
-            gray.append(r)
-        if col is not None and 0.2 <= w < 0.5 and "s" in g["type"] and max(col) < 0.35 \
-                and str(g.get("dashes") or "[] 0").startswith("[]"):
-            hair.extend(((it[1].x, it[1].y), (it[2].x, it[2].y)) for it in g["items"] if it[0] == "l")
-        if col is not None and "s" in g["type"]:
-            for it in g["items"]:
-                if it[0] == "re" and 8 <= it[1].width <= 30 and 5 <= it[1].height <= 12:
-                    small_boxes.append((it[1].x0, it[1].y0, it[1].x1, it[1].y1))
-        if col is None or w < WIRE_MIN_WIDTH or "s" not in g["type"]:
+    geo = geometry(page)
+    # bodies: every blue-filled closed shape, whatever drew it (rectangle, quad, notched polygon)
+    blue = []
+    for sh in geo.shapes:
+        if sh.fill is not None and _close(sh.fill, BLUE_FILL) and min(sh.size) > 3:
+            blue.append(sh.bbox)
+            if not sh.rect_like:
+                body_poly[sh.bbox] = sh.pts          # notched / L-shaped body: real outline for "inside" tests
+    gray = [sh.bbox for sh in geo.shapes if sh.fill is not None and _close(sh.fill, GRAY_FILL)]
+    rect_shapes = [sh for sh in geo.shapes if sh.color is not None and sh.rect_like]
+    small_boxes = [sh.bbox for sh in rect_shapes if 8 <= sh.size[0] <= 30 and 5 <= sh.size[1] <= 12]
+    # outlined (unfilled) bodies, e.g. J/B fuse boxes
+    outlined = [sh.bbox for sh in rect_shapes if sh.width >= WIRE_MIN_WIDTH and not sh.dashed
+                and 12 <= sh.size[0] <= 420 and 12 <= sh.size[1] <= 600
+                and not any(abs(sh.bbox[0] - b[0]) < 1 and abs(sh.bbox[1] - b[1]) < 1 and abs(sh.bbox[2] - b[2]) < 1
+                            for b in blue)]
+    for st in geo.strokes:
+        if st.kind != "l" or st.color is None:
             continue
-        for it in g["items"]:
-            if it[0] == "re":
-                rr = it[1]
-                if 12 <= rr.width <= 420 and 12 <= rr.height <= 600 and str(g.get("dashes") or "[]").startswith("[]") \
-                        and not any(abs(rr.x0 - b[0]) < 1 and abs(rr.y0 - b[1]) < 1 and abs(rr.x1 - b[2]) < 1 for b in blue):
-                    outlined.append((rr.x0, rr.y0, rr.x1, rr.y1))
-                continue
-            if it[0] != "l":
-                continue
-            a, b = (it[1].x, it[1].y), (it[2].x, it[2].y)
-            L = _dist(a, b)
-            if 3 < L < 10 and w < 2:
-                short.append((a, b))
-            if L < 1.2 and w < 2:
-                tiny.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
-            axis = abs(a[0] - b[0]) < 0.3 or abs(a[1] - b[1]) < 0.3
-            if 1.0 < w < 1.3:                # stripe drawn along a wire: part of the wire (it bridges jogs
-                if L >= 3:                   # and diagonal kinks where the base stroke is absent)
-                    segs.append(Seg(a, b, tuple(round(c, 2) for c in col), 2.0))
-                continue
-            if w >= 2:                       # harness wire strokes
-                if L >= 1.0:
-                    segs.append(Seg(a, b, tuple(round(c, 2) for c in col), w))
-            elif max(col) > 0.35:
-                continue                     # thin coloured stroke = stripe/edge of a harness wire
-            elif (axis and L >= 5) or (not axis and L >= 10 and w < 1.0):
+        a, b, w, col = st.a, st.b, st.width, st.color
+        if 0.2 <= w < 0.5 and max(col) < 0.35 and not st.dashed:
+            hair.append((a, b))
+        if w < WIRE_MIN_WIDTH:
+            continue
+        L = _dist(a, b)
+        if 3 < L < 10 and w < 2:
+            short.append((a, b))
+        if L < 1.2 and w < 2:
+            tiny.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+        axis = abs(a[0] - b[0]) < 0.3 or abs(a[1] - b[1]) < 0.3
+        if 1.0 < w < 1.3:                # stripe drawn along a wire: part of the wire (it bridges jogs
+            if L >= 3:                   # and diagonal kinks where the base stroke is absent)
+                segs.append(Seg(a, b, tuple(round(c, 2) for c in col), 2.0))
+            continue
+        if w >= 2:                       # harness wire strokes
+            if L >= 1.0:
                 segs.append(Seg(a, b, tuple(round(c, 2) for c in col), w))
+        elif max(col) > 0.35:
+            continue                     # thin coloured stroke = stripe/edge of a harness wire
+        elif (axis and L >= 5) or (not axis and L >= 10 and w < 1.0):
+            segs.append(Seg(a, b, tuple(round(c, 2) for c in col), w))
     # plain white wires sometimes turn a corner with only their two thin outline strokes drawn:
     # a pair of parallel hairlines ~5pt apart is a wire; use its centreline
     hl = [(a, b) for a, b in hair if _dist(a, b) >= 3]
@@ -340,14 +348,11 @@ def _find_ovals(page):
     """Small ovals drawn as quarter-arc curves (straight sides elsewhere); one path can hold many of them.
     Arcs of one path within a few points of each other are one oval."""
     out = []
-    for dr in page.get_drawings():
-        arcs = []
-        for it in dr["items"]:
-            if it[0] != "c":
-                continue
-            xs = [p.x for p in it[1:]]; ys = [p.y for p in it[1:]]
-            if max(xs) - min(xs) <= 9 and max(ys) - min(ys) <= 9:
-                arcs.append((min(xs), min(ys), max(xs), max(ys)))
+    by_path = {}
+    for bb, pi in geometry(page).arcs:
+        if bb[2] - bb[0] <= 9 and bb[3] - bb[1] <= 9:
+            by_path.setdefault(pi, []).append(bb)
+    for arcs in by_path.values():
         groups = []
         for r in arcs:
             for gr in groups:
@@ -363,13 +368,7 @@ def _find_ovals(page):
 
 
 def _find_diodes(page):
-    L = []
-    for dr in page.get_drawings():
-        if (dr.get("width") or 0) > 1.5:
-            continue
-        for it in dr["items"]:
-            if it[0] == "l":
-                L.append(((it[1].x, it[1].y), (it[2].x, it[2].y)))
+    L = [(st.a, st.b) for st in geometry(page).strokes if st.kind == "l" and st.width <= 1.5]
     dist = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1])
     ends = {}
     for i, (a, b) in enumerate(L):
@@ -1072,16 +1071,9 @@ def extract_page(page, pno: int) -> dict:
         return col, tags
 
     name_lines = [l for l in read_name_lines(page) if not _inside_any(l["c"], body_rects, pad=-1.0)]
-    arrow_strokes = []
-    for g in page.get_drawings():
-        if not g.get("color") or (g.get("width") or 0) < 0.8:
-            continue
-        for it in g["items"]:
-            if it[0] == "l":
-                a, b = it[1], it[2]
-                L = math.hypot(a.x - b.x, a.y - b.y)
-                if 2.5 < L < 16 and abs(a.x - b.x) > 0.8 and abs(a.y - b.y) > 0.8:
-                    arrow_strokes.append(((a.x, a.y), (b.x, b.y)))
+    arrow_strokes = [(st.a, st.b) for st in geometry(page).strokes
+                     if st.kind == "l" and st.color is not None and st.width >= 0.8
+                     and 2.5 < _dist(st.a, st.b) < 16 and abs(st.a[0] - st.b[0]) > 0.8 and abs(st.a[1] - st.b[1]) > 0.8]
     # arrowhead = two diagonal strokes meeting at a common tip, mirrored about the wire
     tips = []
     for i, (a1, b1) in enumerate(arrow_strokes):
@@ -1238,18 +1230,9 @@ def extract_page(page, pno: int) -> dict:
     # a shield is one dashed polyline: three sides of a box around the shielded wires, then a run to the drain
     shield_texts = [l for l in read_name_lines(page) if "Shield" in l["text"]]
     sid = 0
-    dashed_lines = []
-    for g in page.get_drawings():
-        da = str(g.get("dashes") or "[] 0")
-        if da.startswith("[]") or not g.get("color"):
-            continue
-        for it in g["items"]:
-            if it[0] == "l":
-                dashed_lines.append(((it[1].x, it[1].y), (it[2].x, it[2].y)))
-            elif it[0] == "qu":          # some shield boxes are drawn as a quad: its four sides
-                q = it[1]
-                pts = [(q.ul.x, q.ul.y), (q.ur.x, q.ur.y), (q.lr.x, q.lr.y), (q.ll.x, q.ll.y)]
-                dashed_lines += [(pts[k], pts[(k + 1) % 4]) for k in range(4)]
+    # every dashed straight stroke, whether drawn as lines, a rectangle or a quad
+    dashed_lines = [(st.a, st.b) for st in geometry(page).strokes
+                    if st.dashed and st.color is not None and st.kind in ("l", "re", "qu")]
     # split into separate polylines (one per shield)
     ufd = UF()
     for i, (a, b) in enumerate(dashed_lines):

@@ -35,24 +35,21 @@ class _UF:
 
 
 def _page_items(page):
+    from .extract import geometry
+    geo = geometry(page)
     curves, thin, blades, dashed = [], [], [], []
-    for g in page.get_drawings():
-        w = g.get("width") or 0
-        if not g.get("color") or "s" not in g["type"]:
+    for p, w, col, is_dashed in geo.curves:
+        curves.append((p[0], p[3], list(p)))
+    for st in geo.strokes:
+        if st.kind != "l" or st.color is None:
             continue
-        is_dashed = not str(g.get("dashes") or "[] 0").startswith("[]")
-        for it in g["items"]:
-            if it[0] == "c":
-                curves.append(((it[1].x, it[1].y), (it[4].x, it[4].y),
-                               [(q.x, q.y) for q in it[1:5]]))
-            elif it[0] == "l":
-                a, b = (it[1].x, it[1].y), (it[2].x, it[2].y)
-                if is_dashed:
-                    dashed.append((a, b))
-                elif 0.7 <= w < 1.2:
-                    thin.append((a, b))
-                elif 1.2 <= w < 2.5 and abs(a[0] - b[0]) > 1 and abs(a[1] - b[1]) > 1:
-                    blades.append((a, b))
+        a, b, w = st.a, st.b, st.width
+        if st.dashed:
+            dashed.append((a, b))
+        elif 0.7 <= w < 1.2:
+            thin.append((a, b))
+        elif 1.2 <= w < 2.5 and abs(a[0] - b[0]) > 1 and abs(a[1] - b[1]) > 1:
+            blades.append((a, b))
     return curves, thin, blades, dashed
 
 
@@ -224,13 +221,10 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
             if t:
                 x0, y0, x1, y1 = l["bbox"]
                 words.append((t.replace("–", "-"), ((x0 + x1) / 2, (y0 + y1) / 2), l["bbox"]))
-    grids = []
-    for g in page.get_drawings():
-        if not g.get("color"):
-            continue
-        for it in g["items"]:
-            if it[0] == "re" and it[1].width > 40 and it[1].height > 25:
-                grids.append(tuple(it[1]))
+    from .extract import geometry
+    # switch position tables: any stroked rectangle (drawn as "re", a quad or four lines)
+    grids = [sh.bbox for sh in geometry(page).shapes
+             if sh.color is not None and sh.rect_like and sh.size[0] > 40 and sh.size[1] > 25]
     out = {}
     for conn, r in bodies.items():
         funcs = pin_funcs.get(conn, {})
