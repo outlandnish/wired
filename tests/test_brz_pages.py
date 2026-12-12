@@ -661,3 +661,24 @@ def test_driver_inputs(tmp_path):
     # cranking presses the clutch (push start M/T); oil pressure opens its switch once running
     assert Sim(g, state="START", options=car).run().rel.get("RELAY:ST")
     assert "C22-1" not in Sim(g, state="RUN", options=car).run().gnd
+
+
+def test_body_ecu_rules(tmp_path):
+    from wired.build import build
+    from wired.sim import Sim
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
+    assert all(r["source"] == "assumed" for r in g["ecu_logic"])
+    run = lambda **ins: Sim(g, state="OFF", options=car, inputs=ins).run()
+    off, tail, head, high, flash = run(), run(lights="Tail"), run(lights="Head"), run(lights="Head", beam="High"), \
+        run(beam="Flash")
+    on = lambda r: sorted(k for k, v in r.rel.items() if v and k in ("RELAY:TAIL", "RELAY:H-LP", "RELAY:DIM"))
+    assert on(off) == [] and on(tail) == ["RELAY:TAIL"] and on(head) == ["RELAY:H-LP", "RELAY:TAIL"]
+    assert on(high) == ["RELAY:DIM", "RELAY:H-LP", "RELAY:TAIL"] and on(flash) == ["RELAY:DIM", "RELAY:H-LP"]
+    # tail lights feed the A/C panel's illumination (ILL+), as the manual's "night illumination ON" row says
+    assert "D19-11" in tail.live and "D19-11" not in off.live
+    # a door open: the body ECU sinks the courtesy lights, which then have a feed and a ground
+    door = run(door_lh="open")
+    assert "E2-1" in door.gnd and "E2-2" in door.live and "E2-1" not in off.gnd
+    # simulating power modes only (no ECU decisions) leaves them out
+    assert not Sim(g, state="OFF", options=car, inputs={"lights": "Head"}, ecu=False).run().rel.get("RELAY:H-LP")

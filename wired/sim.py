@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
+from .logic import active
+
 PASS = {"jb", "joint", "junction"}
 KEYPOS = {"OFF": "LOCK", "ACC": "ACC", "ON": "ON", "START": "START", "RUN": "ON"}
 REST = {"off", "free", "lock"}
@@ -252,22 +254,29 @@ class Sim:
         allow.update({d: "src" if lvl == "high" else "gnd" for d, lvl in self.ruled.items()})
         autos = [(d, o, allow[d]) for d in allow for o in self.ecu_outputs() if o["driver"] == d]
         live, gnd = set(), set()
+        logic = (self.G.get("ecu_logic") or []) if self.use_ecu else []
+        l_sink, l_rel = [], set()
         for _ in range(16):
             srcs = base_s + [d for d, o, a in autos if a != "gnd" and o["other"] in gnd and o["other"] not in live]
-            grounds = base_g + [d for d, o, a in autos if a != "src" and o["other"] in live]
+            grounds = base_g + [d for d, o, a in autos if a != "src" and o["other"] in live] + l_sink
             pl, pg = len(live), len(gnd)
             gnd = self.spread(grounds, rel, "gnd")
             live = self.spread(srcs + [p for p in self.pullups if p not in gnd], rel, "live", gnd)
+            # the body ECU's reaction to the switches it reads (wired/logic.py): relays it turns on, lamps it sinks
+            act = active(logic, gnd)
+            l_sink = [p for r in act for p in r["sink"]]
+            l_rel = {x for r in act for x in r["relays"]}
             changed = False
             for c in relays:
                 if why.get(c["id"]) == "override":
                     continue
                 coil = [f"{c['id']}-{p}" for p in c["behavior"].get("coil") or []]
-                on = len(coil) == 2 and ((coil[0] in live and coil[1] in gnd) or (coil[1] in live and coil[0] in gnd))
+                on = c["id"] in l_rel or \
+                    len(coil) == 2 and ((coil[0] in live and coil[1] in gnd) or (coil[1] in live and coil[0] in gnd))
                 if bool(rel.get(c["id"])) != on:
                     rel[c["id"]] = on
                     why[c["id"]] = "coil"
                     changed = True
-            if not changed and len(live) == pl and len(gnd) == pg:
+            if not changed and len(live) == pl and len(gnd) == pg and set(l_sink) <= gnd:
                 break
         return Result(live, gnd, rel, frozenset(manual))

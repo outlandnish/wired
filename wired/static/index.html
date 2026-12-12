@@ -456,20 +456,27 @@ function solve(ecuSrc, ecuGnd, manual) {
   const autoPins = new Set(Object.keys(allow));
   const autos = [...autoPins].flatMap(d => ecuOutputs().filter(x => x.driver === d).map(o => ({ d, o, a: allow[d] })));
   let live = new Set(), gnd = new Set(), it = 0;
+  // the body ECU's reaction to the switches it reads (assumed usual rules, see wired/logic.py)
+  const logic = NO_ECU ? [] : (G.ecu_logic || []);
+  let lSink = [], lRel = new Map();
   for (; it < 16; it++) {
     const srcs = baseS.concat(autos.filter(a => a.a !== "gnd" && gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
-    const grounds = baseG.concat(autos.filter(a => a.a !== "src" && live.has(a.o.otherPin)).map(a => a.d));
+    const grounds = baseG.concat(autos.filter(a => a.a !== "src" && live.has(a.o.otherPin)).map(a => a.d), lSink);
     const prevL = live.size, prevG = gnd.size;
     gnd = spread(grounds, rel, "gnd");
     live = spread(srcs.concat(PULLUPS.filter(p => !gnd.has(p))), rel, "live", gnd);     // a feed into a grounded net is a load or short: it stops there
+    const act = logic.filter(r => (!r.any_gnd.length || r.any_gnd.some(p => gnd.has(p))) && r.all_gnd.every(p => gnd.has(p)));
+    lSink = act.flatMap(r => r.sink);
+    lRel = new Map(); for (const r of act) for (const x of r.relays) lRel.set(x, r.label);
     let changed = false;
     for (const c of relays) {
       if (why[c.id] === "override") continue;
       const [a, z] = (c.behavior.coil || []).map(p => `${c.id}-${p}`);
-      const on = !!(a && z && ((live.has(a) && gnd.has(z)) || (live.has(z) && gnd.has(a))));
-      if (!!rel[c.id] !== on) { rel[c.id] = on; why[c.id] = "coil"; changed = true; }
+      const on = lRel.has(c.id) || !!(a && z && ((live.has(a) && gnd.has(z)) || (live.has(z) && gnd.has(a))));
+      const w = lRel.has(c.id) ? "body ECU: " + lRel.get(c.id) + " (assumed)" : "coil";
+      if (!!rel[c.id] !== on || (on && why[c.id] !== w)) { if (!!rel[c.id] !== on) changed = true; rel[c.id] = on; why[c.id] = w; }
     }
-    if (!changed && live.size === prevL && gnd.size === prevG) break;
+    if (!changed && live.size === prevL && gnd.size === prevG && lSink.every(p => gnd.has(p))) break;
   }
   const liveEdges = new Set();
   G.edges.forEach((e, i) => { if (live.has(e.a) && live.has(e.b) && conducts(i)) liveEdges.add(i); });

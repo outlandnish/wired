@@ -875,7 +875,10 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "buses": buses,
     }
     from .inputs import resolve as resolve_inputs
+    from .logic import resolve as resolve_logic
     graph["inputs"] = resolve_inputs(graph)
+    graph["ecu_logic"] = resolve_logic(graph)
+    log(f"body ECU rules (assumed, not in the manual): {'; '.join(r['label'] for r in graph['ecu_logic'])}")
     log(f"driver inputs: {', '.join(i['label'] for i in graph['inputs'])}")
     os.makedirs(out_dir, exist_ok=True)
     apply_service_manual(graph, pdf_path, log, service)
