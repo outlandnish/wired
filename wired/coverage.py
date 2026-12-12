@@ -31,7 +31,7 @@ def page_coverage(page, pno, power_page=False):
     segs = read_geometry(page)[0]
     r = extract_page(page, pno)
     paths = [seg for w in r["wires"] for seg in w["path"]]
-    out = {"page": pno, "uncovered": [], "lonely_pins": [], "loose": []}
+    out = {"page": pno, "uncovered": [], "lonely_pins": [], "loose": [], "unused_pin_text": [], "unused_colour": []}
     for s in segs:
         if s.width < 2 or math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) < 4:
             continue
@@ -49,6 +49,29 @@ def page_coverage(page, pno, power_page=False):
             out["lonely_pins"].append(t["id"])
         if t["kind"] == "end":
             out["loose"].append(t["id"])
+    # text: pin numbers that became no terminal, colour labels with no wire beside them
+    from .extract import read_texts, RE_PIN, is_color_label, _find_ovals
+    from .geometry import Geometry
+    used = [(t["pin"], t["xy"], tuple(t["extra"].get("label", ()))) for t in r["terminals"] if t["kind"] == "pin"]
+    ovals = _find_ovals(page)
+    bodies = read_geometry(page)[1]
+    grids = [sh.bbox for sh in Geometry(page).shapes if sh.color is not None and sh.rect_like
+             and sh.size[0] > 40 and sh.size[1] > 25]
+    inside = lambda p, rs, pad=1: any(q[0] - pad <= p[0] <= q[2] + pad and q[1] - pad <= p[1] <= q[3] + pad for q in rs)
+    for t in read_texts(page):
+        if t.size >= 9 or t.bold:
+            continue
+        if RE_PIN.match(t.text) and t.dir == (1, 0):
+            # used: a terminal with this pin number sits right beside it (its label, or the code circle next to it)
+            def gap(lab):
+                dx = max(lab[0] - t.bbox[2], t.bbox[0] - lab[2], 0); dy = max(lab[1] - t.bbox[3], t.bbox[1] - lab[3], 0)
+                return math.hypot(dx, dy)
+            near_used = any(pin == t.text and (math.dist(xy, t.c) < 14 or (lab and gap(lab) < 6)) for pin, xy, lab in used)
+            if not near_used and not inside(t.c, ovals) and not inside(t.c, grids, 0):
+                out["unused_pin_text"].append((t.text, round(t.c[0]), round(t.c[1])))
+        elif is_color_label(t.text) and not inside(t.c, bodies, 0):    # labels on a device's internal leads
+            if not any(_pt_seg(t.c, (p[0], p[1]), (p[2], p[3])) <= 12 for p in paths):    # are expected unused
+                out["unused_colour"].append((t.text, round(t.c[0]), round(t.c[1])))
     return out
 
 
@@ -74,9 +97,11 @@ def coverage(pdf, graph_path=None, pages=None, limit=20, log=print):
     pages = pages or [p for p in range(50, end) if len(doc[p - 1].get_text()) >= 60
                       and ": Parts Location" not in doc[p - 1].get_text()]
     rows = [page_coverage(doc[p - 1], p, "power source" in sysmap.get(p, "").lower()) for p in pages]
-    tot = {k: sum(len(r[k]) for r in rows) for k in ("uncovered", "lonely_pins", "loose")}
+    tot = {k: sum(len(r[k]) for r in rows) for k in ("uncovered", "lonely_pins", "loose", "unused_pin_text", "unused_colour")}
     log(f"## pages: {len(rows)}; harness strokes in no wire: {tot['uncovered']}; "
         f"pin labels with no wire on their page: {tot['lonely_pins']}; loose ends: {tot['loose']}")
+    log(f"## text: pin numbers that became no terminal: {tot['unused_pin_text']}; "
+        f"wire colour labels with no wire: {tot['unused_colour']}")
     worst = sorted(rows, key=lambda r: -(len(r["uncovered"]) + len(r["lonely_pins"]) + len(r["loose"])))
     for r in worst[:limit]:
         n = len(r["uncovered"]) + len(r["lonely_pins"]) + len(r["loose"])

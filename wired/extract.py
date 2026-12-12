@@ -300,6 +300,8 @@ def read_geometry(page):
         if not (r[0] + m < x < r[2] - m and r[1] + m < y < r[3] - m):
             return False
         return _in_poly((x, y), body_poly[r]) if r in body_poly else True
+    # (colour-labelled wiring inside an assembly, e.g. a squib's leads, is left out too: inside a device the
+    # model treats loads as non-conducting, and those leads would otherwise meet the load's element)
     segs = [s for s in segs if not (s.width >= 2 and any(_mid_inside(s, r) for r in bodies))]
     # diodes / LEDs: a small closed triangle (hatched) with the cathode bar at its tip. Leads run straight
     # through them; cut the leads at the symbol so the diode becomes a one-way two-pin part.
