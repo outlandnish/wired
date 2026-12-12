@@ -381,6 +381,21 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                     else:
                         q.append(nx)
         return found
+    def reach_from(pin):
+        found = set()
+        seen, q = {pin}, [pin]
+        while q:
+            cur = q.pop()
+            for nx in adjb[cur]:
+                if nx in seen:
+                    continue
+                seen.add(nx)
+                m = nodes.get(nx, {})
+                if m.get("kind") == "pin" and m.get("ctype") not in ("jb", "joint", "junction"):
+                    found.add(m.get("connector"))
+                else:
+                    q.append(nx)
+        return found
     reach_cache = {}
     chk = Counter()
     unconfirmed = []
@@ -420,8 +435,44 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                 ft_miss.append(f"{name} p{start}")
     log(f"power chart: {len(feeds)} feeds ({', '.join(f'{v} {k}' for k, v in chk.items())}); "
         f"fuse table: {len(ftable)} fuses, {ft_ok} fuse/system pairs found, {len(ft_miss)} missing")
+    # battery-live points for the power simulation: the fusible link block, fuses fed straight from the
+    # fusible links / battery, and the supply side of relay contacts fed from them
+    sources = set()
+    for cid, c in comps.items():
+        if re.search(r"fusible link block", c.get("name", ""), re.I) or cid.startswith("PART:Battery"):
+            sources.update(c["pins"])
+    top = {"Battery", "140A ALT", "80A MAIN"}
+    children = defaultdict(set)
+    for f in feeds:
+        P = map_name(f["parent"], comps)
+        C = map_name(f["child"], comps)
+        if P and C:
+            children[P].add(C)
+    for f in feeds:
+        if f["parent"] not in top:
+            continue
+        C = f.get("child_code") if f.get("child_code") in comps else map_name(f["child"], comps)
+        if not C:
+            continue
+        c = comps[C]
+        if c["type"] == "fuse":
+            sources.update(c["pins"])                       # a fuse conducts: either side will do
+        elif c["type"] == "relay":
+            b = c.get("behavior") or {}
+            contact = [p for sw in b.get("switches", []) for p in [sw["common"]] + sw["no"] + sw["nc"]]
+            kids = children.get(C, set())
+            out_pins = set()
+            for p in contact:
+                if reach_from(f"{C}-{p}") & kids:
+                    out_pins.add(p)
+            supply = [p for p in contact if p not in out_pins] or [sw["common"] for sw in b.get("switches", [])]
+            sources.update(f"{C}-{p}" for p in supply if f"{C}-{p}" in nodes)
+        else:
+            sources.update(p for p in c["pins"] if not p.endswith("-*"))
+    log(f"power sources: {len(sources)} battery-live pins")
     power_check = {"unconfirmed_feeds": unconfirmed, "fuse_system_missing": ft_miss,
                    "fuses_not_in_graph": sorted(n for n in ftable if "FUSE:" + n not in comps)}
+    sources_list = sources
 
     # group multi-connector devices (ECM = A33..A36) by shared name
     devices = defaultdict(list)
@@ -579,6 +630,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "features": {f: sorted(v) for f, v in sorted(features.items())},
         "shields": shields,
         "power_check": power_check,
+        "sources": sorted(sources),
     }
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "graph.json"), "w") as f:
@@ -672,25 +724,27 @@ def add_states(comps, nodes, edges, log):
                 b["positions_source"] = "inferred from terminal names (AM/ACC/IG/ST); check the repair manual's switch continuity table"
                 n_pos += 1
     # relay-driven power states (push-button start): which ignition relays exist and who drives their coils
-    power = {}
+    power = defaultdict(list)
     for cid, c in comps.items():
         if c.get("type") != "relay" or "behavior" not in c:
             continue
         nm = cid.split(":", 1)[1].upper()
-        role = ("ACC" if nm.startswith("ACC") else "IG1" if nm in ("IG1", "IGS", "IG1 NO.1") else
-                "IG2" if nm.startswith("IG2") else "ST" if nm in ("ST", "ST NO.1") else None)
+        role = ("ACC" if nm.startswith("ACC") else
+                "IG1" if nm == "IGS" or nm.startswith("IG1") else
+                "IG2" if nm.startswith("IG2") else
+                "ST" if nm in ("ST", "ST NO.1") else None)
         if role:
-            power[role] = cid
+            power[role].append(cid)
     if power:
         states = [("OFF", []), ("ACC", ["ACC"]), ("ON (IG)", ["ACC", "IG1", "IG2"]), ("START", ["IG1", "IG2", "ST"])]
         comps.setdefault("_power_states", {"id": "_power_states", "type": "meta", "pins": [], "pages": [],
                                            "name": "Power states"})
-        comps["_power_states"]["relays"] = power
-        comps["_power_states"]["states"] = [{"name": n, "energised": [power[r] for r in rs if r in power]}
+        comps["_power_states"]["relays"] = {k: sorted(v) for k, v in power.items()}
+        comps["_power_states"]["states"] = [{"name": n, "energised": sorted(c for r in rs for c in power.get(r, []))}
                                             for n, rs in states]
-        comps["_power_states"]["source"] = ("relay roles inferred from relay names (ACC / IG1(IGS) / IG2 / ST); "
+        comps["_power_states"]["source"] = ("relay roles inferred from relay names (ACC* / IG1*, IGS / IG2 / ST); "
                                             "which ECU drives each coil is read from the drawings")
-    log(f"states: {n_pos} key switch position tables, power-state relays {power}")
+    log(f"states: {n_pos} key switch position tables, power-state relays {dict(power)}")
 
 
 def _colors_agree(a, b):

@@ -32,6 +32,13 @@
   #right { border-left: 1px solid var(--line); border-right: 0; }
   .h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
     padding: 12px 14px 6px; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 2; }
+  .tabs button { flex: 1; font: inherit; border: 0; background: none; color: var(--muted); padding: 8px 0; cursor: pointer;
+    border-bottom: 2px solid transparent; }
+  .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
+  .pt td { padding: 3px 6px; }
+  .pt td.fn { font: 11px var(--mono); color: var(--accent); }
+  .conn-h { display: flex; align-items: baseline; gap: 8px; padding: 10px 14px 2px; }
   .item { padding: 6px 14px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
   .item:hover { background: var(--accent-soft); }
   .item.on { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
@@ -63,6 +70,9 @@
   svg .case { fill: none; stroke: #fff; stroke-width: 3.6; stroke-linecap: round; }
   svg .core { fill: none; stroke: var(--accent); stroke-width: 1.9; stroke-linecap: round; }
   svg .core.jb { stroke-dasharray: 3 2.5; }
+  svg .livep { fill: none; stroke: #e03131; stroke-width: 6; stroke-opacity: .35; stroke-linecap: round; }
+  .sn.live rect { stroke: #e03131; stroke-width: 2; }
+  .lv { color: #e03131; } .gd { color: var(--sel); }
   .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .seg button { border: 0 !important; border-radius: 0 !important; }
   .seg button.on { background: var(--accent) !important; color: #fff !important; }
@@ -263,6 +273,85 @@ function throughPins(cid, entry) {
   return out.filter(o => G.nodes[o.pin]);
 }
 
+// ------------------------------------------------------------------ virtual power-up
+let SIM = false, SIMRES = null;
+const REST_NAMES = /^(off|free|lock)$/i;
+function restPos(tb) { const p = tb.positions.find(p => REST_NAMES.test(p.name)); return p ? p.name : null; }
+/* pins of the same device that conduct to `pin` in the current state */
+function deviceLinks(cid, pin, rel) {
+  const c = G.components[cid]; if (!c) return [];
+  const ep = pin.slice(pin.lastIndexOf("-") + 1), full = p => `${cid}-${p}`;
+  if (c.type === "fuse") return c.pins.filter(p => p !== pin);
+  const b = c.behavior; if (!b) return [];
+  const out = [];
+  const pairs = closed => { for (const [a, z] of closed) { if (a === ep) out.push(full(z)); if (z === ep) out.push(full(a)); } };
+  if (b.kind === "relay") {
+    for (const sw of b.switches) {
+      const on = !!rel[cid], cont = on ? sw.no : sw.nc;
+      if (sw.common === ep) cont.forEach(p => out.push(full(p)));
+      if (cont.includes(ep)) out.push(full(sw.common));
+    }
+  } else if (b.positions) {
+    const want = OVR[cid] || (STATE ? KEYPOS[STATE] : "LOCK");
+    const pos = b.positions.find(p => p.name === want);
+    if (pos) pairs(pos.closed);
+  } else if (!b.tables) {
+    for (const sw of b.switches) {
+      const closed = OVR[cid] === "closed" ? [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])] : OVR[cid] === "open" ? [] : (sw.nc || []);
+      if (sw.common === ep) closed.forEach(p => out.push(full(p)));
+      if (closed.includes(ep)) out.push(full(sw.common));
+    }
+  }
+  (b.tables || []).forEach((tb, ti) => {
+    const want = OVR[`${cid}#${ti}`] || restPos(tb);
+    const pos = tb.positions.find(p => p.name === want);
+    if (pos) pairs(pos.closed);
+  });
+  return out.filter(p => G.nodes[p]);
+}
+function conducts(ei) {
+  const e = G.edges[ei];
+  if (!edgeOK(ei) || e.kind === "drain") return false;
+  if (e.kind === "internal") {          // short inside a J/B / junction connector, not a load inside a device
+    const a = G.nodes[e.a] || {}, z = G.nodes[e.b] || {};
+    return PASS.has(a.ctype) || PASS.has(z.ctype);
+  }
+  return true;
+}
+function spread(seeds, rel) {
+  const seen = new Set(seeds.filter(x => G.nodes[x])), q = [...seen];
+  while (q.length) {
+    const cur = q.pop(), n = G.nodes[cur] || {};
+    for (const [nx, ei] of adj[cur] || []) if (!seen.has(nx) && conducts(ei)) { seen.add(nx); q.push(nx); }
+    if (n.kind === "pin" && !PASS.has(n.ctype))
+      for (const nx of deviceLinks(n.connector, cur, rel)) if (!seen.has(nx)) { seen.add(nx); q.push(nx); }
+  }
+  return seen;
+}
+function simulate() {
+  const rel = {}, why = {};
+  const relays = Object.values(G.components).filter(c => c.behavior && c.behavior.kind === "relay");
+  for (const c of relays) { const e = energised(c.id); if (e !== null) { rel[c.id] = e; why[c.id] = c.id in OVR ? "override" : STATE; } }
+  const grounds = Object.keys(G.nodes).filter(k => G.nodes[k].kind === "ground");
+  let live, gnd, it = 0;
+  for (; it < 12; it++) {
+    live = spread(G.sources || [], rel);
+    gnd = spread(grounds, rel);
+    let changed = false;
+    for (const c of relays) {
+      if (c.id in why && why[c.id] !== "coil") continue;
+      const [a, z] = (c.behavior.coil || []).map(p => `${c.id}-${p}`);
+      const on = !!(a && z && ((live.has(a) && gnd.has(z)) || (live.has(z) && gnd.has(a))));
+      if (!!rel[c.id] !== on) { rel[c.id] = on; why[c.id] = "coil"; changed = true; }
+    }
+    if (!changed) break;
+  }
+  const liveEdges = new Set();
+  G.edges.forEach((e, i) => { if (live.has(e.a) && live.has(e.b) && conducts(i)) liveEdges.add(i); });
+  return { live, gnd, rel, why, liveEdges, iterations: it + 1 };
+}
+function runSim() { SIMRES = SIM ? simulate() : null; }
+
 function edgeOK(ei) {
   const c = G.edges[ei].cond; if (!c) return true;
   for (const [f, v] of c) if (f in OPT && OPT[f] !== v) return false;
@@ -307,10 +396,13 @@ function updateOptsBtn() {
   if ($("#optsPanel").classList.contains("on")) renderOpts();
 }
 function refreshAll() {
+  runSim();
+  if (leftTab === "power" && !$("#q").value.trim()) setTimeout(renderPower, 0);
   const keep = sel;
   SILENT = true;
   try {
-    if (INSP && INSP.comp) selectComp(INSP.comp);
+    if (INSP && INSP.device) selectDevice(INSP.device);
+    else if (INSP && INSP.comp) selectComp(INSP.comp);
     else if (INSP && INSP.pin) selectPin(INSP.pin, true);
   } finally { SILENT = false; }
   if (mode === "schem" && schemRoot) { sel = keep || sel; renderSchematic(schemRoot, schemPin, { push: false }); }
@@ -369,6 +461,11 @@ function drawOverlay() {
   const [W, H] = G.page_size, svg = $("#ov");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   let s = "", halo = "", core = "";
+  if (SIMRES) for (const ei of pageEdges[cur] || []) {
+    if (!SIMRES.liveEdges.has(ei)) continue;
+    const d = G.edges[ei].path.map(([x0, y0, x1, y1]) => `M${x0} ${y0}L${x1} ${y1}`).join("");
+    s += `<path class="livep" d="${d}"/>`;
+  }
   for (const ei of pageEdges[cur] || []) {
     if (!hlEdges.has(ei)) continue;
     const e = G.edges[ei];
@@ -452,7 +549,7 @@ function selectComp(id) {
   }
   let h = `<div class="card"><h2>${esc(c.id)}</h2><div class="name">${esc(c.name)} <span class="tag">${TYPE_LABEL[c.type]||c.type}</span></div>
     <div class="kv">${c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
-    ${c.device && c.device.length > 1 ? `<div>connectors</div><div>${c.device.map(d => `<span class="link" data-comp="${esc(d)}">${esc(d)}</span>`).join(", ")}</div>` : ""}
+    ${c.device && c.device.length > 1 ? `<div>device</div><div><span class="link" data-dev="${esc(c.name)}">${esc(c.name)}</span> · ${c.device.map(d => `<span class="link" data-comp="${esc(d)}">${esc(d)}</span>`).join(", ")}</div>` : ""}
     ${c.see_page && c.see_page.length ? `<div>locator</div><div>see p. ${c.see_page.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>` : ""}
     <div>on pages</div><div>${c.pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>
     ${behaviourHTML(c)}
@@ -463,7 +560,8 @@ function selectComp(id) {
     const tgt = r.ends.map(e => `${esc(e)} <span class="sub">${esc(compName(e))}</span>`).slice(0, 4).join("<br>")
       + (r.ends.length > 4 ? `<br><span class="sub">+${r.ends.length - 4} more</span>` : "");
     h += `<tr class="click" data-pin="${esc(p)}"><td class="code">${esc(p.slice(p.lastIndexOf("-") + 1))}</td>
-      <td>${colorsOf(r.edges).map(chip).join(" ")}</td><td>${tgt || '<span class="sub">—</span>'}</td></tr>`;
+      <td class="fn" style="font:11px var(--mono);color:var(--accent)">${esc((G.nodes[p] || {}).func || "")}</td>
+      <td>${pinColors(p).map(chip).join(" ")}</td><td>${tgt || '<span class="sub">—</span>'}</td></tr>`;
   }
   h += "</table>";
   $("#insp").innerHTML = h;
@@ -480,6 +578,7 @@ function bindInsp() {
   $("#insp").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
   $("#insp").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
   $("#insp").querySelectorAll("[data-page]").forEach(e => e.onclick = () => showPage(+e.dataset.page));
+  $("#insp").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
 }
 
 function segCtl(key, opts, cur) {
@@ -743,7 +842,7 @@ function boxSVG(node, role) {
       <text x="${cx + 14}" y="${cy + 11}" class="nm">${esc((c && c.location) || "ground")}</text></g>`;
   }
   const isConn = SHOW_THROUGH.has(n.ctype);
-  const cls = role.startsWith("root") ? role : isConn ? "conn" : "dev";
+  const cls = (role.startsWith("root") ? role : isConn ? "conn" : "dev") + (SIMRES && SIMRES.live.has(node.id) ? " live" : "");
   const pin = node.id.slice(node.id.lastIndexOf("-") + 1);
   const code = node.id.slice(0, node.id.lastIndexOf("-"));
   const name = isConn ? (c ? c.name : "") : (c ? c.name : "");
@@ -847,20 +946,148 @@ function renderSchematic(compId, focusPin, opts = {}) {
 }
 
 // ------------------------------------------------------------------ left panel: search + systems
+let leftTab = "systems";
+function tabsHTML() {
+  return `<div class="tabs"><button data-tab="systems" class="${leftTab === "systems" ? "on" : ""}">Systems</button>
+    <button data-tab="parts" class="${leftTab === "parts" ? "on" : ""}">Parts</button>
+    <button data-tab="power" class="${leftTab === "power" ? "on" : ""}">Power</button></div>`;
+}
+function bindTabs() {
+  $("#left").querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { leftTab = b.dataset.tab; renderLeft(); });
+}
+function renderLeft() { leftTab === "parts" ? renderParts() : leftTab === "power" ? renderPower() : renderSystems(); }
+function renderPower() {
+  if (SIM && !SIMRES) runSim();
+  let h = tabsHTML() + `<div class="card">
+    <div class="seg2">${[["", "off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"]].map(([v, l]) =>
+      `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="sub">Simulate power from the battery. ECU outputs aren't modelled; set those relays by hand.</div></div>`;
+  if (SIMRES) {
+    const R = SIMRES;
+    const relays = Object.keys(R.rel).filter(k => R.rel[k]).sort(byNum);
+    h += `<div class="h">Relays energised (${relays.length})</div>` + relays.map(id =>
+      `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(id.replace("RELAY:", ""))}</span><span class="sub">${esc(R.why[id] === "coil" ? "coil powered" : R.why[id])}</span></div>`).join("");
+    const fuses = Object.values(G.components).filter(c => c.type === "fuse" && c.pins.some(p => R.live.has(p))).map(c => c.id).sort(byNum);
+    h += `<details><summary>Live fuses <span class="sub">(${fuses.length})</span></summary>${fuses.map(id =>
+      `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(id.replace("FUSE:", ""))}</span><span class="sub">${esc(G.components[id].rating || "")}</span></div>`).join("")}</details>`;
+    const { devices } = partGroups();
+    const pow = [], dead = [];
+    for (const [name, codes] of Object.entries(devices)) {
+      const pins = codes.flatMap(id => G.components[id].pins);
+      const p = pins.some(x => R.live.has(x)), g = pins.some(x => R.gnd.has(x));
+      if (p && g) pow.push(name); else if (pins.some(x => /^(IG|B|\+B|BATT|ACC)/.test((G.nodes[x] || {}).func || ""))) dead.push(name);
+    }
+    h += `<details open><summary>Powered devices <span class="sub">(${pow.length})</span></summary>${pow.sort(byNum).map(n =>
+      `<div class="item" data-dev="${esc(n)}"><span class="sub" style="color:var(--ink)">⚡ ${esc(n)}</span></div>`).join("")}</details>`;
+    // CAN: devices with a CANH pin, powered or not
+    const can = {};
+    for (const [nid, n] of Object.entries(G.nodes)) if (n.func === "CANH") { const c = G.components[n.connector]; if (c) can[c.name || c.id] = can[c.name || c.id] || pow.includes(c.name || c.id); }
+    h += `<details open><summary>CAN bus <span class="sub">(${Object.values(can).filter(Boolean).length}/${Object.keys(can).length} on)</span></summary>${
+      Object.entries(can).sort().map(([n, on]) => `<div class="item" data-dev="${esc(n)}"><span class="sub" style="color:${on ? "var(--ink)" : "var(--muted)"}">${on ? "●" : "○"} ${esc(n)}</span></div>`).join("")}</details>`;
+    const ov = Object.keys(OVR).length;
+    if (ov) h += `<div class="card sub">${ov} manual override${ov > 1 ? "s" : ""} · <span class="link" id="ovrReset2">reset</span></div>`;
+  }
+  $("#left").innerHTML = h;
+  bindTabs();
+  $("#left").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => {
+    const v = b.dataset.pstate;
+    SIM = !!v; STATE = v || null;
+    try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
+    updateOptsBtn(); refreshAll(); renderPower();
+  });
+  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
+  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
+  if ($("#ovrReset2")) $("#ovrReset2").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); refreshAll(); renderPower(); };
+}
+
+/* Parts: devices (ECM -> A33..A36), then fuses by box, relays, J/B, joints, grounds */
+function partGroups() {
+  const devices = {}, fuses = {}, other = { relay: [], jb: [], joint: [], ground: [] };
+  for (const c of Object.values(G.components)) {
+    if (c.type === "meta" || !c.pins) continue;
+    if (c.type === "part" || c.type === "junction") (devices[c.name || c.id] ||= []).push(c.id);
+    else if (c.type === "fuse") (fuses[c.box || "Fuses"] ||= []).push(c.id);
+    else if (other[c.type]) other[c.type].push(c.id);
+  }
+  return { devices, fuses, other };
+}
+const byNum = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+function renderParts() {
+  const { devices, fuses, other } = partGroups();
+  let h = tabsHTML() + `<div class="h">Devices (${Object.keys(devices).length})</div>`;
+  for (const name of Object.keys(devices).sort(byNum)) {
+    const codes = devices[name].sort(byNum);
+    h += `<div class="item" data-dev="${esc(name)}"><span class="code">${esc(codes.join(", "))}</span><span class="sub">${esc(name)}</span></div>`;
+  }
+  const grp = (title, ids, fmt) => `<details><summary>${esc(title)} <span class="sub">(${ids.length})</span></summary>${
+    ids.sort(byNum).map(id => `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(fmt(id))}</span><span class="sub">${esc((G.components[id].rating || "") + " " + (G.components[id].type === "ground" ? (G.components[id].location || "") : ""))}</span></div>`).join("")}</details>`;
+  h += `<div class="h">Fuses</div>`;
+  for (const box of Object.keys(fuses).sort()) h += grp(box, fuses[box], id => id.replace("FUSE:", ""));
+  h += `<div class="h">Other</div>`;
+  h += grp("Relays", other.relay, id => id.replace("RELAY:", ""));
+  h += grp("Junction block connectors", other.jb, id => id);
+  h += grp("Harness joints", other.joint, id => id);
+  h += grp("Grounds", other.ground, id => id.replace("GND:", ""));
+  $("#left").innerHTML = h;
+  bindTabs();
+  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => {
+    $("#left").querySelectorAll(".item").forEach(x => x.classList.remove("on")); e.classList.add("on"); selectDevice(e.dataset.dev); });
+  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
+}
+
+/* Device view: every connector of a part with its face and pin table */
+function pinRow(pid) {
+  const n = G.nodes[pid] || {}, r = net(pid);
+  const ends = r.ends.filter(e => (G.nodes[e] || {}).kind !== "shield");
+  const lab = e => { const en = G.nodes[e] || {}; return en.kind === "ref" ? "→ " + en.dest.join("/") : e; };
+  const dest = ends.slice(0, 2).map(e => `<span class="link" data-pin="${esc(e)}">${esc(lab(e))}</span> <span class="sub">${esc(compName(e).slice(0, 22))}</span>`).join("<br>")
+    + (ends.length > 2 ? `<br><span class="sub">+${ends.length - 2}</span>` : "");
+  const st = !SIMRES ? "" : SIMRES.live.has(pid) ? '<span class="lv" title="live">●</span>' : SIMRES.gnd.has(pid) ? '<span class="gd" title="ground">⏚</span>' : "";
+  return `<tr class="click" data-pin="${esc(pid)}"><td class="code">${st} ${esc(pid.slice(pid.lastIndexOf("-") + 1))}</td><td class="fn">${esc(n.func || "")}</td>
+    <td>${pinColors(pid).map(chip).join(" ")}</td><td>${dest || '<span class="sub">—</span>'}</td></tr>`;
+}
+/* colours of the wires attached at this pin (not the whole circuit) */
+function pinColors(pid) {
+  return [...new Set((adj[pid] || []).filter(([, ei]) => edgeOK(ei)).map(([, ei]) => G.edges[ei].color).filter(Boolean))].sort();
+}
+function selectDevice(name) {
+  INSP = { device: name };
+  const codes = Object.values(G.components).filter(c => (c.type === "part" || c.type === "junction") && (c.name || c.id) === name).map(c => c.id).sort(byNum);
+  if (!codes.length) return;
+  sel = { id: codes[0], ends: [] }; hlEdges = new Set();
+  const pages = [...new Set(codes.flatMap(id => G.components[id].pages))].sort((a, b) => a - b);
+  let h = `<div class="card"><h2>${esc(name)}</h2><div class="name">${codes.map(id => `<span class="link" data-comp="${esc(id)}">${esc(id)}</span>`).join(", ")}</div>
+    <div class="kv"><div>pages</div><div>${pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>`;
+  for (const id of codes) {
+    const c = G.components[id];
+    for (const p of c.pins) net(p).edges.forEach(e => hlEdges.add(e));
+    h += `<div class="conn-h"><span class="code" style="font-weight:600"><span class="link" data-comp="${esc(id)}">${esc(id)}</span></span>
+      <span class="sub">${c.pins.length} pins${c.face && c.face.color ? " · " + esc(c.face.color) : ""}</span></div>`;
+    h += faceHTML(c, null).replace(/<div class="h">[^<]*(<span[^>]*>[^<]*<\/span>)?<\/div>/, "");
+    h += `<table class="pt">${[...c.pins].sort(byNum).map(pinRow).join("")}</table>`;
+  }
+  $("#insp").innerHTML = h;
+  bindInsp();
+  if (SILENT) return;
+  if (mode === "schem") renderSchematic(codes[0], null);
+  else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
+}
+
 function renderSystems() {
   const bySys = {};
   for (const p of pages) (bySys[G.pages[p].system || "Other"] ||= []).push(p);
-  let h = `<div class="h">Systems</div>`;
+  let h = tabsHTML();
   for (const [s, ps] of Object.entries(bySys).sort()) {
     h += `<details><summary>${esc(s)} <span class="sub">(${ps.length})</span></summary><div class="pages">
       ${ps.map(p => `<span class="pg" data-p="${p}">${p}</span>`).join("")}</div></details>`;
   }
   $("#left").innerHTML = h;
+  bindTabs();
   $("#left").querySelectorAll(".pg").forEach(b => b.onclick = () => showPage(+b.dataset.p));
 }
 function search(q) {
   q = q.trim().toLowerCase();
-  if (!q) return renderSystems();
+  if (!q) return renderLeft();
   const toks = q.split(/\s+/);
   const match = s => toks.every(t => s.includes(t));
   const comps = Object.values(G.components)
@@ -868,7 +1095,10 @@ function search(q) {
     .sort((a, b) => (a.id.toLowerCase() === q ? -1 : 0) - (b.id.toLowerCase() === q ? -1 : 0) || a.id.localeCompare(b.id, undefined, { numeric: true }))
     .slice(0, 80);
   const pins = q.includes("-") ? Object.keys(G.nodes).filter(k => k.toLowerCase().startsWith(q)).slice(0, 30) : [];
-  let h = `<div class="h">Components (${comps.length})</div>`;
+  const { devices } = partGroups();
+  const devs = Object.keys(devices).filter(n => match(n.toLowerCase()) && devices[n].length > 1).slice(0, 10);
+  let h = devs.length ? `<div class="h">Devices</div>` + devs.map(n => `<div class="item" data-dev="${esc(n)}"><span class="code">${esc(devices[n].sort(byNum).join(", "))}</span><span class="sub">${esc(n)}</span></div>`).join("") : "";
+  h += `<div class="h">Components (${comps.length})</div>`;
   for (const c of comps) h += `<div class="item" data-comp="${esc(c.id)}"><span class="code">${esc(c.id)}</span><span class="sub">${esc(c.name)}</span></div>`;
   if (pins.length) {
     h += `<div class="h">Pins</div>`;
@@ -879,6 +1109,7 @@ function search(q) {
     $("#left").querySelectorAll(".item").forEach(x => x.classList.remove("on")); e.classList.add("on"); selectComp(e.dataset.comp);
   });
   $("#left").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
+  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
 }
 $("#q").addEventListener("input", e => search(e.target.value));
 $("#q").addEventListener("keydown", e => {
@@ -910,6 +1141,7 @@ fetch("/graph.json").then(r => r.json()).then(g => {
   $("#stats").textContent = `${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
   renderSystems();
   renderOpts();
+  if (STATE) { SIM = true; runSim(); }
   if (Object.keys(OPT).length) { $("#optsBtn").classList.add("active"); $("#optsBtn").textContent = `Vehicle options (${Object.keys(OPT).length})`; }
   const want = new URLSearchParams(location.search);
   if (want.get("view") === "schem") setMode("schem");

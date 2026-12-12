@@ -40,6 +40,15 @@ uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on firs
   Wires carry their option tags (`(∗2)`, `(A/T)`, `(M/T)`), resolved through each page's `∗n :` legend, and
   whole pages inherit their system's variant ("Starting (w/o Smart Entry & Start System)"). Schematic wires
   show their condition in orange.
+- **Parts** tab: devices (e.g. ECM → A33, A34, A35, A36) and fuses (by box), relays, J/B connectors, joints
+  and grounds. A device opens to every connector, each with its face and a pin table (pin, function, wire
+  colour at the pin, where it goes).
+- **Power** tab, a virtual power-up: pick OFF / ACC / ON / START and battery power is propagated through
+  fusible links, fuses, relay contacts and switch positions. Relays follow the power state or your override, and
+  otherwise energise when their coil sees power and ground (repeated until nothing changes). It lists
+  energised relays, live fuses, powered devices and which CAN nodes have power, draws live wires red on the
+  page, and marks live (●) and ground (⏚) pins. ECU logic isn't modelled: a relay an ECU drives (e.g. the
+  ECM's STA → ST relay) only switches if you set it. Battery-live points come from the power chart.
 - Left panel browses pages by system (from the PDF bookmarks). Use `←`/`→` to change page and `/` to search.
 - Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`, and add `&view=schem` to open the schematic.
 
