@@ -3,6 +3,7 @@ meaning with its test conditions ("A33-1 (+B2): ECM power supply, IG ON, 12 to 1
 list of abbreviations ("ACIS: Acoustic Control Induction System").
 
     wired servicemanual "2014 Subaru BRZ Service Manual.pdf" -o manuals/BRZ-wiring.service.json
+    wired build manuals/BRZ-wiring.pdf --service manuals/BRZ-wiring.service.json
 
 The connector codes match the wiring diagram's (A33-1 is ECM connector A33, pin 1), so the build attaches each
 entry to its pin. The result is small; the manual itself is only read once.
@@ -116,20 +117,13 @@ def extract(pdf_path, log=print):
     return {"source": pdf_path.rsplit("/", 1)[-1], "terms": terms, "terminals": terminals}
 
 
-def merge(*manuals):
-    """Several manuals (2014, 2017): the first one listed wins where they disagree; the rest fill gaps."""
-    out = {"sources": [m["source"] for m in manuals], "terms": {}, "terminals": {}}
-    for m in manuals:
-        for k, v in m["terms"].items():
-            out["terms"].setdefault(k, v)
-        for k, v in m["terminals"].items():
-            if k not in out["terminals"]:
-                out["terminals"][k] = dict(v, source=m["source"])
-    return out
-
-
-def main(pdfs, out_path, log=print):
-    data = merge(*(extract(p, log) for p in pdfs))
+def main(pdf, out_path=None, log=print):
+    """One manual per run: a mid-generation refresh changes the electronics (the 2017 BRZ), so terminals from
+    different years aren't mixed. Pick the manual that matches the car / wiring diagram."""
+    import os
+    data = extract(pdf, log)
+    out_path = out_path or os.path.splitext(pdf)[0] + ".service.json"
     with open(out_path, "w") as f:
         json.dump(data, f, indent=0, ensure_ascii=False)
     log(f"wrote {out_path}: {len(data['terminals'])} terminals, {len(data['terms'])} abbreviations")
+    return out_path

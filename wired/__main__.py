@@ -7,7 +7,7 @@
   wired debug  manual.pdf 302 [png]         render a page with the extraction overlaid
   wired audit  out/graph.json               cross-page consistency checks (pin colour conflicts, joints, ...)
   wired coverage manual.pdf [--graph G]     is everything drawn in the graph? (strokes, pins, loose ends)
-  wired servicemanual sm.pdf [sm2.pdf] -o manual.service.json   ECU terminal tables + abbreviations
+  wired servicemanual sm.pdf [-o out.json]  one service manual's ECU terminal tables + abbreviations
   wired diff old.json new.json              pins that gained / lost connections between two builds
 """
 import argparse
@@ -22,8 +22,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="wired", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build"); b.add_argument("pdf"); b.add_argument("-o", "--out", default="out")
+    b.add_argument("--service", help="service manual data from 'wired servicemanual' (optional)")
     b.add_argument("--first", type=int, default=50); b.add_argument("--last", type=int)
     s = sub.add_parser("serve"); s.add_argument("pdf"); s.add_argument("-o", "--out", default="out")
+    s.add_argument("--service", help="service manual data from 'wired servicemanual' (optional)")
     s.add_argument("--port", type=int, default=8765); s.add_argument("--rebuild", action="store_true")
     s.add_argument("--no-browser", action="store_true")
     q = sub.add_parser("query"); q.add_argument("graph"); q.add_argument("id")
@@ -31,19 +33,19 @@ def main(argv=None):
     df = sub.add_parser("diff"); df.add_argument("old"); df.add_argument("new"); df.add_argument("-n", type=int, default=20)
     cv = sub.add_parser("coverage"); cv.add_argument("pdf"); cv.add_argument("--graph", default="out/graph.json")
     cv.add_argument("-p", "--pages", default=""); cv.add_argument("-n", type=int, default=20)
-    sm = sub.add_parser("servicemanual"); sm.add_argument("pdfs", nargs="+"); sm.add_argument("-o", "--out", required=True)
+    sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
     d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")
     a = ap.parse_args(argv)
 
     if a.cmd == "build":
         from .build import build
-        build(a.pdf, a.out, a.first, a.last)
+        build(a.pdf, a.out, a.first, a.last, service=a.service)
     elif a.cmd == "serve":
         from .build import build
         from .server import serve
         gp = os.path.join(a.out, "graph.json")
         if a.rebuild or not os.path.exists(gp):
-            build(a.pdf, a.out)
+            build(a.pdf, a.out, service=a.service)
         serve(a.pdf, gp, a.port, not a.no_browser)
     elif a.cmd == "query":
         g = Graph(json.load(open(a.graph)))
@@ -53,7 +55,7 @@ def main(argv=None):
         audit(a.graph, a.n)
     elif a.cmd == "servicemanual":
         from .servicemanual import main as sm_main
-        sm_main(a.pdfs, a.out)
+        sm_main(a.pdf, a.out)
     elif a.cmd == "diff":
         from .diff import diff
         diff(a.old, a.new, limit=a.n)

@@ -121,7 +121,8 @@ def classify(conn: str, ctype_hint: str) -> str:
     return ctype_hint or "part"
 
 
-def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None, log=print, decisions: bool = True):
+def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None, log=print, decisions: bool = True,
+          service: str | None = None):
     t0 = time.time()
     doc = fitz.open(pdf_path)
     sysmap, circuits_end = systems_by_page(doc)
@@ -856,7 +857,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "buses": buses,
     }
     os.makedirs(out_dir, exist_ok=True)
-    apply_service_manual(graph, pdf_path, log)
+    apply_service_manual(graph, pdf_path, log, service)
     if decisions:                  # your answers; tests build without them
         apply_decisions(graph, pdf_path, log)
     else:
@@ -1096,11 +1097,11 @@ def split_same_name_fuses(pages, log):
         log(f"fuse {c} drawn with ratings {sorted(rts)}: split by rating")
 
 
-def apply_service_manual(graph, pdf_path, log=print):
+def apply_service_manual(graph, pdf_path, log=print, path=None):
     """ECU terminal tables and abbreviations read from service manuals (wired servicemanual ... -o
     <manual>.service.json): each pin gets its description and test values; a pin with no name in the wiring
     diagram gets the manual's symbol; differing names are kept for comparison."""
-    path = os.path.splitext(pdf_path)[0] + ".service.json"
+    path = path or os.path.splitext(pdf_path)[0] + ".service.json"       # given, or next to the wiring diagram
     try:
         with open(path) as f:
             sm = json.load(f)
