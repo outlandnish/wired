@@ -104,7 +104,12 @@ Components whose connections depend on state are read from their symbols (`wired
 - **Push-button start power states** (OFF / ACC / ON / START) map to the ignition relays found by name
   (IGS / IG2 / ST), also marked as inferred.
 
-In the inspector, a component's **Behaviour** panel shows the coil, contacts, drivers or position table.
+- **Switch position tables.** Multi-position switches print a terminal × position table in their body, read
+  directly: headlight dimmer `D50` (Flash / Low / High, and Off / Tail / Head / AUTO) and the push-start Engine
+  Switch `D25` (Free / Full / Traveling).
+
+In the inspector, a component's **Behaviour** panel shows the coil, contacts, drivers or position table, with
+controls to set any relay (auto / energised / at rest), key position or switch position.
 **Vehicle options → Ignition / power state** picks a state; the schematic then follows a relay or switch only
 through the contacts closed in that state, and labels each internal path ("when energised", "ON/START").
 `wired query out/graph.json D55` prints the position table.
@@ -117,12 +122,25 @@ to that pin. The build also checks every drawn pin against its face: 1,563 match
 where the circuit pages and section K themselves disagree (`D1` Option Connector, `a1`/`a2` Stereo Jack Adapter),
 so they're listed by `wired audit` to check on the car.
 
+## Power distribution (section J)
+
+- **Feed tree.** The current flow chart is parsed into parent → child feeds (Battery → 80A MAIN → HORN relay
+  contacts → HORN NO.1 fuse …), joined across pages. Each fuse or relay records `fed_from`, shown in the inspector.
+- **Fuse table.** Each fuse's rating, fuse box and the systems it powers.
+- **Checks.** Every chart feed whose two ends are in the graph is confirmed wired (42 of 42), and every fuse →
+  system pair is found on that system's pages (234 of 234). The rest start at the fusible links (140A ALT / 80A
+  MAIN, which sit inside the fusible link block) or at relays no circuit page draws.
+- **Unnumbered leads.** Fuses and relays drawn inside a J/B without pin numbers get leads named by side
+  (`RELAY:IG1 NO.1-*R1`), so their contacts and coil still connect and get relay behaviour.
+
 ## Cross-references and shields
 
 - **Arrow references.** A wire that ends in an arrowhead pointing at a name ("FAN NO. 2 Relay", "Speed Sensors")
   continues on another system's page. These become `ref` nodes with the destination matched to a component;
   where the same source already reaches it on the drawn page, `reaches` holds the exact pin
-  (e.g. the ECM fan output → `RELAY:FAN NO.2-2`). About 97 arrows; 48 resolve to a pin, 42 to a component.
+  (e.g. the ECM fan output → `RELAY:FAN NO.2-2`). Otherwise the arrow's wire colour is matched against the
+  target's own pin wires, and a unique match is accepted. 88 arrows resolve to a pin, and those links carry
+  traces across systems.
 - **Shielded cables.** Each dashed "(Shielded)" box becomes a `shield` node. Wires that cross the box are marked
   `shield`, and the dashed drain run is a `drain` edge to its pin or ground (41 shields, 39 with a drain).
 

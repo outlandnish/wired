@@ -169,3 +169,31 @@ def test_connector_list_faces():
     assert set(cl["A7"]["pins"]) == {"1", "2", "3", "4"} and cl["A7"]["color"] == "Gray"
     assert set(cl["D55"]["pins"]) == {str(i) for i in range(1, 9)}
     assert set(cl["A35"]["pins"]) == {str(i) for i in range(1, 36)}
+
+
+def test_power_chart_and_fuse_table():
+    from wired.powerchart import parse_power_chart, parse_fuse_table
+    doc = pymupdf.open(PDF)
+    feeds = {(f["parent"], f["child"]) for f in parse_power_chart(doc)}
+    assert ("Battery", "80A MAIN") in feeds and ("80A MAIN", "HORN Relay (Point Side)") in feeds
+    assert ("HORN Relay (Point Side)", "7.5A HORN NO.1") in feeds
+    assert ("IG2 Relay (Point Side)", "7.5A IG2") in feeds
+    ft = parse_fuse_table(doc)
+    assert ft["HORN NO.1"]["rating"] == "7.5A" and 302 in ft["HORN NO.1"]["pages"]
+    assert ft["HORN NO.1"]["box"].startswith("Engine Room R/B")
+
+
+def test_switch_tables():
+    b = behaviors(150)["behaviors"]["D50"]["tables"]
+    dimmer = {p["name"]: p["closed"] for p in b[0]["positions"]}
+    assert dimmer["High"] == [["12", "11"]] and len(dimmer["Flash"]) == 3
+    light = {p["name"]: p["groups"] for p in b[1]["positions"]}
+    assert light["Off"] == [] and light["Head"] == [["T", "H", "EL"]]
+    eng = behaviors(55)["behaviors"]["D25"]["tables"][0]
+    assert {p["name"]: p["closed"] for p in eng["positions"]} == {"Free": [], "Full": [["5", "6"]], "Traveling": [["1", "6"]]}
+
+
+def test_unnumbered_relay_leads_57():
+    r = behaviors(57)
+    b = r["behaviors"]["RELAY:IG1 NO.1"]
+    assert b["kind"] == "relay" and len(b["coil"]) == 2 and b["switches"][0]["no"]

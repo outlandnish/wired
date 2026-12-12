@@ -206,3 +206,114 @@ def _seg_dist(p, a, b):
 
 def _pinkey(p):
     return (len(p), p)
+
+
+def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
+    """Connection tables drawn inside switch bodies (headlight dimmer, light control, engine switch...):
+    header row = terminal names, first column = positions, small circles joined by a line = connected.
+
+    bodies: {connector: rect}; pin_funcs: {connector: {func_name: pin}}
+    -> {connector: [{"terminals": [...], "positions": [{"name": "Low", "closed": [[pinA, pinB], ...],
+                                                         "groups": [["EL", "HU"], ...]}]}]}
+    """
+    curves, thin, blades, dashed = _page_items(page)
+    words = []
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            t = " ".join(s["text"].strip() for s in l["spans"] if s["text"].strip())
+            if t:
+                x0, y0, x1, y1 = l["bbox"]
+                words.append((t.replace("–", "-"), ((x0 + x1) / 2, (y0 + y1) / 2), l["bbox"]))
+    grids = []
+    for g in page.get_drawings():
+        if not g.get("color"):
+            continue
+        for it in g["items"]:
+            if it[0] == "re" and it[1].width > 40 and it[1].height > 25:
+                grids.append(tuple(it[1]))
+    out = {}
+    for conn, r in bodies.items():
+        funcs = pin_funcs.get(conn, {})
+        tables = [gr for gr in grids if r[0] - 1 <= gr[0] and gr[2] <= r[2] + 1 and r[1] - 1 <= gr[1] and gr[3] <= r[3] + 1
+                  and (gr[2] - gr[0]) < (r[2] - r[0]) - 2]
+        result = []
+        for tb in tables:
+            # contact dots: small closed curve groups inside the table
+            cs = [c for c in curves if all(_inside(q, tb, 0.5) for q in c[2])]
+            uf = _UF()
+            for i, (a, b, _) in enumerate(cs):
+                uf.f(i)
+                for j in range(i):
+                    a2, b2, _ = cs[j]
+                    if min(_d(a, a2), _d(a, b2), _d(b, a2), _d(b, b2)) < 0.4:
+                        uf.u(i, j)
+            groups = {}
+            for i in range(len(cs)):
+                groups.setdefault(uf.f(i), []).append(cs[i])
+            dots = []
+            for gp in groups.values():
+                pts = [q for c in gp for q in c[2]]
+                xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+                if max(xs) - min(xs) < 5 and max(ys) - min(ys) < 5:
+                    dots.append(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
+            if len(dots) < 2:
+                continue
+            inside = [(t, c) for t, c, bb in words if _inside(c, tb, 0.5)]
+            top_y = min(c[1] for t, c in inside) if inside else tb[1]
+            header = [(t, c) for t, c in inside if c[1] - top_y < 6 and c[0] > tb[0] + 15]
+            if not header:
+                continue
+            col_x = sorted((c[0], t) for t, c in header)
+            first_col_right = min(x for x, _ in col_x) - 15
+            # map each column to a pin: same terminal name, else the pin straight above/below the column
+            col_pin = {}
+            for x, name in col_x:
+                loose = [f for f in funcs if f != name and len(name) >= 2 and
+                         (name in f or (f.startswith(name[:2]) and f.endswith(name[-1])))]
+                if name in funcs:
+                    col_pin[name] = funcs[name]
+                elif len(loose) == 1:                          # "SS1" -> "SSW1", "GND" -> "AGND"
+                    col_pin[name] = funcs[loose[0]]
+                elif pin_xy and conn in pin_xy:
+                    near = min(pin_xy[conn], key=lambda pq: abs(pq[1][0] - x))
+                    if abs(near[1][0] - x) <= 4:
+                        col_pin[name] = near[0]
+            # rows come from the position labels in the first column (a row may have no connections)
+            row_labels = sorted(((c[1], t) for t, c in inside if c[0] < first_col_right and c[1] - top_y >= 6),
+                                key=lambda r0: r0[0])
+            # position labels sit in one column; captions ("Dimmer / Switch") sit apart from it
+            lab_x = {t: c[0] for t, c in inside}
+            with_dots = [lab_x[t] for ry, t in row_labels if any(abs(d[1] - ry) < 5 for d in dots)]
+            if with_dots:
+                mid = sorted(with_dots)[len(with_dots) // 2]
+                row_labels = [(ry, t) for ry, t in row_labels if abs(lab_x[t] - mid) < 12]
+            positions = []
+            for ry, label in row_labels:
+                ds = sorted(d for d in dots if abs(d[1] - ry) < 5)
+                ug = _UF()
+                for i in range(len(ds)):
+                    ug.f(i)
+                for a, b in thin + blades:
+                    if abs(a[1] - b[1]) < 0.5 and abs(a[1] - ds[0][1] if ds else 99) < 1.5:
+                        lo, hi = sorted((a[0], b[0]))
+                        on = [i for i, d in enumerate(ds) if lo - 2.5 <= d[0] <= hi + 2.5]
+                        for i in on[1:]:
+                            ug.u(on[0], i)
+                comp = {}
+                for i, d in enumerate(ds):
+                    col = min(col_x, key=lambda cx: abs(cx[0] - d[0]))[1]
+                    comp.setdefault(ug.f(i), []).append(col)
+                names = [t for _, t in col_x]
+                grps = [sorted(set(v), key=names.index) for v in comp.values() if len(set(v)) > 1]
+                closed = []
+                for gp in grps:
+                    pins = [col_pin[n] for n in gp if n in col_pin]
+                    for i in range(len(pins)):
+                        for j in range(i + 1, len(pins)):
+                            closed.append([pins[i], pins[j]])
+                positions.append({"name": label, "groups": grps, "closed": closed})
+            if positions and any(p["groups"] for p in positions):
+                result.append({"terminals": [t for _, t in col_x], "pins": col_pin, "positions": positions})
+        if result:
+            out[conn] = result
+    return out

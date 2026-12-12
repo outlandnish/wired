@@ -17,7 +17,7 @@ class Graph:
 
     def is_stop(self, nid):
         n = self.nodes.get(nid, {})
-        if n.get("kind") in ("ground", "shield", "ref"):
+        if n.get("kind") in ("ground", "shield") or (n.get("kind") == "ref" and not n.get("link")):
             return True
         return n.get("kind") == "pin" and n.get("ctype") not in PASS_THROUGH
 

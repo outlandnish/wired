@@ -182,7 +182,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         cands = [pre + name for pre in ("FUSE:", "RELAY:") if pre + name in typed]
         if len(cands) == 2:
             # both a fuse and a relay share the name (INJ, ETCS, HEATER...): a two-terminal part is the fuse
-            cands = [cands[0]] if pins_seen <= {"1", "2"} else [cands[1]]
+            numbered = {p for p in pins_seen if not p.startswith("*")}             # "*R1" = unnumbered lead
+            cands = [cands[0]] if numbered <= {"1", "2"} and len(pins_seen) <= 2 else [cands[1]]
         if cands:
             alias[c] = cands[0]
     for r in pages.values():
@@ -351,6 +352,77 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     log(f"connector faces: {n_face} components matched to section K"
         + (f"; {len(off_face)} drawn pins not on the face: {', '.join(off_face[:8])}" if off_face else ""))
 
+    # power distribution (section J): who feeds whom, fuse ratings / boxes / systems, and checks
+    from .powerchart import parse_power_chart, parse_fuse_table, map_name
+    feeds = parse_power_chart(doc)
+    ftable = parse_fuse_table(doc)
+    for name, info in ftable.items():
+        cid = "FUSE:" + name
+        if cid in comps:
+            comps[cid].update({"rating": info["rating"], "box": info["box"], "powers_pages": info["pages"]})
+    adjb = defaultdict(list)
+    for e in edges:
+        adjb[e["a"]].append(e["b"]); adjb[e["b"]].append(e["a"])
+
+    def reach(cid):
+        """device pins wired to any pin of cid (through wires, splices, J/B and harness joints)"""
+        found = set()
+        for start in comps.get(cid, {}).get("pins", []):
+            seen, q = {start}, [start]
+            while q:
+                cur = q.pop()
+                for nx in adjb[cur]:
+                    if nx in seen:
+                        continue
+                    seen.add(nx)
+                    m = nodes.get(nx, {})
+                    if m.get("kind") == "pin" and m.get("ctype") not in ("jb", "joint", "junction"):
+                        found.add(m.get("connector"))
+                    else:
+                        q.append(nx)
+        return found
+    reach_cache = {}
+    chk = Counter()
+    unconfirmed = []
+    for f in feeds:
+        P = "Battery" if f["parent"] == "Battery" else map_name(f["parent"], comps)
+        C = f.get("child_code") if f.get("child_code") in comps else map_name(f["child"], comps)
+        if C:
+            comps[C].setdefault("fed_from", [])
+            label = re.sub(r"\s*\(Point Side\)", "", f["parent"])
+            if label not in [x["name"] for x in comps[C]["fed_from"]]:
+                comps[C]["fed_from"].append({"name": label, "id": P, "tags": f["tags"]})
+        if not P or not C or P == "Battery":
+            chk["not in graph (fusible link / battery / unnamed)"] += 1
+            continue
+        if C not in reach_cache:
+            reach_cache[C] = reach(C)
+        if P in reach_cache[C]:
+            chk["confirmed"] += 1
+        else:
+            chk["not wired in graph"] += 1
+            unconfirmed.append(f"{P} -> {C}")
+    # fuse table: each listed system should show the fuse somewhere in its pages
+    sys_pages = defaultdict(set)
+    for pn, sname in sysmap.items():
+        sys_pages[sname].add(pn)
+    ft_ok, ft_miss = 0, []
+    for name, info in ftable.items():
+        cid = "FUSE:" + name
+        if cid not in comps:
+            continue
+        on = set(comps[cid]["pages"])
+        for start in info["pages"]:
+            pages_of_sys = sys_pages.get(sysmap.get(start, ""), {start})
+            if on & pages_of_sys:
+                ft_ok += 1
+            else:
+                ft_miss.append(f"{name} p{start}")
+    log(f"power chart: {len(feeds)} feeds ({', '.join(f'{v} {k}' for k, v in chk.items())}); "
+        f"fuse table: {len(ftable)} fuses, {ft_ok} fuse/system pairs found, {len(ft_miss)} missing")
+    power_check = {"unconfirmed_feeds": unconfirmed, "fuse_system_missing": ft_miss,
+                   "fuses_not_in_graph": sorted(n for n in ftable if "FUSE:" + n not in comps)}
+
     # group multi-connector devices (ECM = A33..A36) by shared name
     devices = defaultdict(list)
     for code, c in comps.items():
@@ -427,7 +499,25 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                         if nx2 not in seen:
                             seen.add(nx2); q.append(nx2)
         n["reaches"] = sorted(set(reached))
-        stats_ref["resolved to a drawn pin" if reached else "named component" if targets else "named only"] += 1
+        if not reached and targets:
+            # match the arrow's wire colour against the target's own pin wires; accept a unique match only
+            cols = {e["color"] for e in edges if nid in (e["a"], e["b"]) and e["color"]}
+            pin_cols = defaultdict(set)
+            for e in edges:
+                if e["kind"] == "wire" and e["color"]:
+                    for x in (e["a"], e["b"]):
+                        if nodes.get(x, {}).get("connector") in targets:
+                            pin_cols[x].add(e["color"])
+            cands = sorted(p for p, cs in pin_cols.items() if cs & cols)
+            if len(cands) == 1:
+                n["reaches"] = cands
+                n["match"] = "colour"
+        if n["reaches"] and len(n["reaches"]) == 1:
+            n["link"] = n["reaches"][0]
+            pn0 = n["at"][0][0]
+            edges.append({"a": nid, "b": n["link"], "color": "", "kind": "ref", "page": pn0, "path": []})
+        stats_ref[("resolved to a pin" + (" (by colour)" if n.get("match") else "")) if n["reaches"]
+                  else "named component" if targets else "named only"] += 1
     if stats_ref:
         log("arrow references: " + ", ".join(f"{v} {k}" for k, v in stats_ref.items()))
 
@@ -440,12 +530,24 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                                                   len(sw.get("reach", [])) + 1 for sw in b["switches"])
             if conn not in beh or score > beh[conn][0]:
                 beh[conn] = (score, dict(b, page=pn))
+    # switch connection tables can come from any page; keep the richest set per component
+    tables = {}
+    for pn, r in pages.items():
+        for conn, b in r.get("behaviors", {}).items():
+            conn = alias.get(conn, conn)
+            if b.get("tables") and len(b["tables"]) > len(tables.get(conn, [])):
+                tables[conn] = [dict(t, page=pn) for t in b["tables"]]
     for conn, (_, b) in beh.items():
         if conn in comps:
             comps[conn]["behavior"] = b
+    for conn, tbs in tables.items():
+        if conn in comps:
+            comps[conn].setdefault("behavior", {"kind": "switch", "coil": [], "switches": [], "ganged": False})
+            comps[conn]["behavior"]["tables"] = tbs
     log(f"behaviour: {sum(1 for c in comps.values() if c.get('behavior', {}).get('kind') == 'relay')} relays "
         f"(coil + contacts), {sum(1 for c in comps.values() if c.get('behavior', {}).get('kind') == 'selector')} "
-        f"selector switches")
+        f"selector switches, {sum(1 for c in comps.values() if c.get('behavior', {}).get('tables'))} switches "
+        f"with position tables")
 
     for nid, n in nodes.items():
         if n["kind"] == "pin":
@@ -476,6 +578,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "legends": {k: list(v.values()) for k, v in legends.items()},
         "features": {f: sorted(v) for f, v in sorted(features.items())},
         "shields": shields,
+        "power_check": power_check,
     }
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "graph.json"), "w") as f:

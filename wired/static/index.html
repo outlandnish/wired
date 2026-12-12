@@ -111,6 +111,10 @@
   #optsPanel .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
   #optsPanel select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
   .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
+  .seg2 { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; margin: 4px 0 6px; }
+  .seg2 button { font: 11px var(--mono); border: 0; background: var(--bg); color: var(--ink); padding: 2px 7px; cursor: pointer; }
+  .seg2 button + button { border-left: 1px solid var(--line); }
+  .seg2 button.on { background: var(--sel); color: #fff; }
   .face { padding: 6px 14px 10px; }
   .face svg { max-width: 100%; }
   .face rect { fill: var(--panel); stroke: var(--muted); stroke-width: .8; }
@@ -191,10 +195,19 @@ const compName = nid => { const c = comp(nid); return c ? c.name || c.id : nid; 
 // ------------------------------------------------------------------ vehicle options (variants)
 let OPT = {};
 try { OPT = JSON.parse(localStorage.getItem("wired-opts") || "{}"); } catch (e) { OPT = {}; }
+let SILENT = false, INSP = null;   // SILENT: re-render the inspector without changing view
+let OVR = {};
+try { OVR = JSON.parse(localStorage.getItem("wired-ovr") || "{}"); } catch (e) { OVR = {}; }
+function setOvr(key, val) {
+  if (val === null || val === "") delete OVR[key]; else OVR[key] = val;
+  try { localStorage.setItem("wired-ovr", JSON.stringify(OVR)); } catch (e) {}
+  updateOptsBtn(); refreshAll();
+}
 let STATE = null;
 try { STATE = localStorage.getItem("wired-state") || null; } catch (e) {}
 const KEYPOS = { OFF: "LOCK", ACC: "ACC", ON: "ON", START: "START" };
 function energised(cid) {
+  if (cid in OVR) return OVR[cid] === "on";
   const ps = G.components._power_states; if (!ps || !STATE) return null;
   const st = ps.states.find(x => x.name.startsWith(STATE === "ON" ? "ON" : STATE));
   return st ? st.energised.includes(cid) : null;
@@ -217,8 +230,21 @@ function throughPins(cid, entry) {
       if (sw.no.includes(ep)) out.push({ pin: full(sw.common), note: "energised", active: en !== false });
       if (sw.nc.includes(ep)) out.push({ pin: full(sw.common), note: "at rest", active: en !== true });
     }
+  }
+  if (b.tables) b.tables.forEach((tb, ti) => {
+    const want = OVR[`${cid}#${ti}`] || null;
+    const by = {};
+    for (const pos of tb.positions) for (const [a, z] of pos.closed) {
+      const other = a === ep ? z : z === ep ? a : null;
+      if (other) (by[other] ||= []).push(pos.name);
+    }
+    for (const [p, names] of Object.entries(by))
+      out.push({ pin: full(p), note: names.join("/"), active: !want || names.includes(want) });
+  });
+  if (b.kind === "relay") {
+    /* handled above */
   } else if (b.positions) {
-    const want = STATE ? KEYPOS[STATE] : null;
+    const want = OVR[cid] || (STATE ? KEYPOS[STATE] : null);
     const by = {};
     for (const pos of b.positions) for (const [a, z] of pos.closed) {
       const other = a === ep ? z : z === ep ? a : null;
@@ -229,8 +255,9 @@ function throughPins(cid, entry) {
   } else {
     for (const sw of b.switches) {
       const all = [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])];
-      if (sw.common === ep) all.forEach(p => out.push({ pin: full(p), note: "switched", active: true }));
-      if (all.includes(ep)) out.push({ pin: full(sw.common), note: "switched", active: true });
+      const on = OVR[cid] !== "open";
+      if (sw.common === ep) all.forEach(p => out.push({ pin: full(p), note: "switched", active: on }));
+      if (all.includes(ep)) out.push({ pin: full(sw.common), note: "switched", active: on });
     }
   }
   return out.filter(o => G.nodes[o.pin]);
@@ -246,6 +273,8 @@ function renderOpts() {
   let h = `<div class="row"><span>Power state</span>
     <select id="stateSel"><option value="">any</option>${["OFF", "ACC", "ON", "START"].map(x =>
       `<option value="${x}" ${STATE === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
+    ${Object.keys(OVR).length ? `<div class="row"><span>${Object.keys(OVR).length} state override${Object.keys(OVR).length > 1 ? "s" : ""}: ${
+      esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "")} ${v}`).join(", "))}</span><button id="ovrReset" class="nav">reset</button></div>` : ""}
     <div class="h">Options</div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
@@ -256,6 +285,7 @@ function renderOpts() {
       <option value="no" ${cur === "no" ? "selected" : ""}>${n}</option></select></div>`;
   }
   $("#optsPanel").innerHTML = h;
+  if ($("#ovrReset")) $("#ovrReset").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); renderOpts(); refreshAll(); };
   $("#stateSel").onchange = () => {
     STATE = $("#stateSel").value || null;
     try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
@@ -270,10 +300,20 @@ function renderOpts() {
     refreshAll();
   });
 }
+function updateOptsBtn() {
+  const n = Object.keys(OPT).length + Object.keys(OVR).length + (STATE ? 1 : 0);
+  $("#optsBtn").classList.toggle("active", n > 0);
+  $("#optsBtn").textContent = n ? `Vehicle options (${n})` : "Vehicle options";
+  if ($("#optsPanel").classList.contains("on")) renderOpts();
+}
 function refreshAll() {
-  if (mode === "schem" && schemRoot) renderSchematic(schemRoot, schemPin, { push: false });
-  else if (sel && G.components[sel.id]) selectComp(sel.id);
-  else if (sel && G.nodes[sel.id]) selectPin(sel.id, true);
+  const keep = sel;
+  SILENT = true;
+  try {
+    if (INSP && INSP.comp) selectComp(INSP.comp);
+    else if (INSP && INSP.pin) selectPin(INSP.pin, true);
+  } finally { SILENT = false; }
+  if (mode === "schem" && schemRoot) { sel = keep || sel; renderSchematic(schemRoot, schemPin, { push: false }); }
   else drawOverlay();
 }
 $("#optsBtn").onclick = e => { e.stopPropagation(); $("#optsPanel").classList.toggle("on"); };
@@ -281,7 +321,7 @@ document.addEventListener("click", e => { if (!e.target.closest("#opts")) $("#op
 
 function isStop(nid) {
   const n = G.nodes[nid] || {};
-  return n.kind === "ground" || n.kind === "shield" || n.kind === "ref" || (n.kind === "pin" && !PASS.has(n.ctype));
+  return n.kind === "ground" || n.kind === "shield" || (n.kind === "ref" && !n.link) || (n.kind === "pin" && !PASS.has(n.ctype));
 }
 function net(start) {
   const seen = new Set([start]), edges = new Set(), ends = [], via = [], q = [start];
@@ -358,6 +398,7 @@ $("#ov").addEventListener("click", ev => {
 // ------------------------------------------------------------------ inspector
 function selectPin(nid, stay) {
   const n = G.nodes[nid]; if (!n) return;
+  INSP = { pin: nid };
   const r = net(nid);
   sel = { id: nid, ends: r.ends };
   hlEdges = r.edges;
@@ -388,6 +429,7 @@ function selectPin(nid, stay) {
   $("#insp").innerHTML = h;
   bindInsp();
   const onPage = n.at.find(a => a[0] === cur);
+  if (SILENT) return;
   if (mode === "schem") { renderSchematic(n.connector || nid, nid); return; }
   if (!stay || !onPage) showPage((n.at.find(a => pgs.includes(a[0])) || n.at[0])[0]);
   else drawOverlay();
@@ -395,6 +437,7 @@ function selectPin(nid, stay) {
 
 function selectComp(id) {
   const c = G.components[id]; if (!c) return;
+  INSP = { comp: id };
   sel = { id, ends: [] }; hlEdges = new Set();
   const rows = [], nbr = {};
   for (const p of c.pins) {
@@ -427,22 +470,28 @@ function selectComp(id) {
   bindInsp();
   drawGraph(c, nbr);
   const first = c.pages[0];
+  if (SILENT) { if (mode === "page") drawOverlay(); return; }
   if (mode === "schem") { renderSchematic(id, null); return; }
   if (!c.pages.includes(cur) && first) showPage(first); else drawOverlay();
 }
 
 function bindInsp() {
+  $("#insp").querySelectorAll("[data-ovr]").forEach(e => e.onclick = () => setOvr(e.dataset.ovr, e.dataset.val || null));
   $("#insp").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
   $("#insp").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
   $("#insp").querySelectorAll("[data-page]").forEach(e => e.onclick = () => showPage(+e.dataset.page));
 }
 
+function segCtl(key, opts, cur) {
+  return `<div class="seg2">${opts.map(([v, l]) => `<button data-ovr="${esc(key)}" data-val="${esc(v)}" class="${(cur ?? "") === v ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
+}
 function behaviourHTML(c) {
   const b = c.behavior; if (!b) return "";
   const P = p => `<span class="link" data-pin="${esc(c.id + "-" + p)}">${esc(p)}${(G.nodes[c.id + "-" + p] || {}).func ? " " + esc(G.nodes[c.id + "-" + p].func) : ""}</span>`;
   let h = `<div class="h">Behaviour</div><div class="card" style="font-size:12px">`;
   if (b.kind === "relay") {
-    h += `Coil ${b.coil.map(P).join(" – ")}`;
+    h += segCtl(c.id, [["", "auto"], ["on", "energised"], ["off", "at rest"]], OVR[c.id]);
+    h += `<br>Coil ${b.coil.map(P).join(" – ")}`;
     const dr = Object.entries(b.coil_drivers || {}).map(([p, ds]) => ds.length ? `pin ${esc(p)} ← ${ds.slice(0, 3).map(d =>
       `<span class="link" data-pin="${esc(d)}">${esc(d)}${(G.nodes[d] || {}).func ? " " + esc(G.nodes[d].func) : ""}</span>`).join(", ")}${ds.length > 3 ? " …" : ""}` : "").filter(Boolean);
     if (dr.length) h += `<br><span class="sub">driver</span> ${dr.join("; ")}`;
@@ -453,13 +502,21 @@ function behaviourHTML(c) {
     const en = energised(c.id);
     if (en !== null) h += `<br><b>${en ? "Energised" : "Not energised"}</b> in ${esc(STATE)}`;
   } else if (b.positions) {
+    h += segCtl(c.id, [["", "any"], ...b.positions.map(p => [p.name, p.name])], OVR[c.id]);
     h += `<table><tr><td class="sub">position</td><td class="sub">closed</td></tr>`;
     for (const pos of b.positions)
       h += `<tr${STATE && KEYPOS[STATE] === pos.name ? ' style="background:var(--accent-soft)"' : ""}><td class="code">${esc(pos.name)}</td><td>${pos.closed.length ? pos.closed.map(([a, z]) => `${P(a)} → ${P(z)}`).join("<br>") : '<span class="sub">open</span>'}</td></tr>`;
     h += `</table><div class="sub" style="margin-top:4px" title="${esc(b.positions_source || "")}">inferred from terminal names</div>`;
-  } else {
+  } else if (!b.tables) {
+    h += segCtl(c.id, [["", "any"], ["closed", "closed"], ["open", "open"]], OVR[c.id]) + "<br>";
     for (const sw of b.switches) h += `${P(sw.common)} ⇄ ${[...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])].map(P).join(", ")}<br>`;
   }
+  (b.tables || []).forEach((tb, ti) => {
+    const key = `${c.id}#${ti}`;
+    h += `<div style="margin-top:6px">${segCtl(key, [["", "any"], ...tb.positions.map(p => [p.name, p.name])], OVR[key])}`;
+    h += `<table>${tb.positions.map(p => `<tr${OVR[key] === p.name ? ' style="background:var(--accent-soft)"' : ""}><td class="code">${esc(p.name)}</td><td>${
+      p.groups.length ? p.groups.map(gp => gp.map(n => { const pin = tb.pins[n]; return pin ? P(pin) : `<span class="sub">${esc(n)}</span>`; }).join(" – ")).join("<br>") : '<span class="sub">open</span>'}</td></tr>`).join("")}</table></div>`;
+  });
   return h + "</div>";
 }
 function faceHTML(c, hl) {

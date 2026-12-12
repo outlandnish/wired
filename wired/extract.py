@@ -593,6 +593,35 @@ def extract_page(page, pno: int) -> dict:
         if j not in consumed and not u.bold and u.dir == (1, 0) and RE_JB.match(u.text):
             passthru.append(u.c)
 
+    # named fuse / relay drawn without pin numbers (inside a J/B): its leads still connect.
+    # Which pin number a lead is can't be read, so it becomes an unnumbered pin "<id>-*".
+    pinned = {t.connector for t in terminals if t.kind == "pin"}
+    for b in boxes:
+        conn = b.get("connector")
+        if not conn or conn in pinned or not conn.startswith(("FUSE:", "RELAY:", "PART:")):
+            continue
+        r = b["rect"]
+        leads = []
+        for sg in segs:
+            for p_, q_ in ((sg.a, sg.b), (sg.b, sg.a)):
+                if _rect_dist(p_, r) <= 1.5 and _rect_dist(q_, r) > 3:
+                    # which side of the body the lead leaves from
+                    side = min((("L", abs(p_[0] - r[0])), ("R", abs(p_[0] - r[2])),
+                                ("T", abs(p_[1] - r[1])), ("B", abs(p_[1] - r[3]))), key=lambda x: x[1])[0]
+                    if not any(_dist(p_, l[1]) < 2 for l in leads):
+                        leads.append((side, p_))
+        by_side = {}
+        for side, p_ in leads:
+            by_side.setdefault(side, []).append(p_)
+        for side, pts in by_side.items():
+            pts.sort(key=lambda q: q[1] if side in "LR" else q[0])
+            for k, p_ in enumerate(pts, 1):
+                pin = f"*{side}{k}"            # unnumbered lead, named by where it leaves the body
+                terminals.append(Terminal(f"{conn}-{pin}", "pin", p_, conn, pin,
+                                          {"ctype": "part", "radius": 4.5, "name": b.get("name", ""),
+                                           "label": (p_[0] - 1, p_[1] - 1, p_[0] + 1, p_[1] + 1),
+                                           "box": r, "unnumbered": True}))
+
     for k, r in enumerate(octagons):
         terminals.append(Terminal(f"p{pno}:S{k}", "splice", ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2),
                                   extra={"rect": r}))
@@ -676,7 +705,7 @@ def extract_page(page, pno: int) -> dict:
                         claim(si, e, ti, 0)
             continue
         lab = term.extra["label"]
-        if "box" not in term.extra:              # pin in a circle / oval
+        if "box" not in term.extra or term.extra.get("unnumbered"):   # pin in a circle / oval, or bare lead
             # in-line joints / J/B pins: the wire on the chevron side stops a little further out
             reach = 9.0 if term.extra.get("ctype") in ("joint", "jb") else 4.5
             for si, s in enumerate(segs):
@@ -1096,6 +1125,8 @@ def extract_page(page, pno: int) -> dict:
             side = ax < body[0] - 0.5 or ax > body[2] + 0.5          # pin on the left/right edge
             # labels sit straight above/below a top/bottom pin, or straight beside a side pin
             d = math.hypot(cx - ax, (cy - ay) * 1.6) if side else math.hypot((cx - ax) * 1.6, cy - ay)
+            if not side and -3 <= t.bbox[0] - ax <= 12 and abs(cy - ay) < 16:
+                d = min(d, math.hypot(t.bbox[0] - ax, cy - ay))     # label set just right of the pin
             if d < bd:
                 best, bd = t, d
         if best is not None:
@@ -1121,11 +1152,31 @@ def extract_page(page, pno: int) -> dict:
             if b is not None and _rect_dist(t.xy, b["rect"]) <= 8:
                 body_of.setdefault(t.connector, b["rect"])
                 pins_by_body.setdefault(t.connector, []).append((t.pin, t.xy))
+    # bodies of every coded component on the page (for switch tables) and their pin function names
+    from .behavior import analyze_tables
+    pin_funcs, body_all = {}, dict(body_of)
+    for t in terminals:
+        if t.kind == "pin" and t.extra.get("func"):
+            pin_funcs.setdefault(t.connector, {})[t.extra["func"]] = t.pin
+            if t.connector not in body_all:
+                bb = min(boxes, key=lambda b0: _rect_dist(t.xy, b0["rect"]), default=None)
+                if bb is not None and _rect_dist(t.xy, bb["rect"]) <= 8:
+                    body_all[t.connector] = bb["rect"]
     try:
         behaviors = analyze(page, body_of, pins_by_body)
     except Exception as ex:  # never let symbol analysis break extraction
         behaviors = {}
         warnings.append(f"behaviour analysis failed: {ex}")
+    try:
+        pin_xy = {}
+        for t in terminals:
+            if t.kind == "pin":
+                pin_xy.setdefault(t.connector, []).append((t.pin, t.xy))
+        for conn, tables in analyze_tables(page, body_all, pin_funcs, pin_xy).items():
+            behaviors.setdefault(conn, {"kind": "switch", "coil": [], "switches": [], "ganged": False})
+            behaviors[conn]["tables"] = tables
+    except Exception as ex:
+        warnings.append(f"switch table analysis failed: {ex}")
 
     # components seen on this page (code -> name)
     comps = {}
