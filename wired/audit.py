@@ -55,7 +55,10 @@ def audit(graph_path, limit=12):
       if not f:
           continue
       for pid in comp.get("pins", []):
-          if pid.rsplit("-", 1)[1] not in f["pins"]:
+          pin = pid.rsplit("-", 1)[1]
+          if pin.startswith("*") or pin == "E":
+              continue                    # internal contacts, unnumbered leads and case grounds have no cavity
+          if pin not in f["pins"]:
               issues["pin not on the connector's face (section K)"].append(
                   (pid, f"face has {len(f['pins'])} cavities", [a[0] for a in N[pid]["at"]]))
   for nid in N:

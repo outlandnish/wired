@@ -905,7 +905,11 @@ def extract_page(page, pno: int) -> dict:
         if "Motor" not in label or label.strip() == pname.strip():
             label = "Motor"                           # damper positions ("HOT", "DEF") and the device's own name
         nm = f"{label} in {pname}"
-        boxes.append({"rect": r, "connector": f"PART:{nm}", "name": nm, "block": True, "nth": ""})
+        same = [b for b in boxes if b.get("connector") == f"PART:{nm}"]
+        for k, b in enumerate(same, 1):                # a second motor of the same name here (a mirror's two)
+            b["nth"] = f".{k}"
+        boxes.append({"rect": r, "connector": f"PART:{nm}", "name": nm, "block": True,
+                      "nth": f".{len(same) + 1}" if same else ""})
 
     # named fuse / relay drawn without pin numbers (inside a J/B): its leads still connect.
     # Which pin number a lead is can't be read, so it becomes an unnumbered pin "<id>-*".
