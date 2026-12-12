@@ -24,7 +24,7 @@ def render_overlay(doc, pno, out, dpi=130):
     for t in res["terminals"]:
         x, y = t["xy"]
         c = {"pin": (0, 0.6, 0), "splice": (0, 0, 1), "ground": (0.5, 0.3, 0),
-             "offpage": (1, 0.5, 0), "end": (1, 0, 0), "ref": (0.6, 0, 0.8), "shield": (0, 0.5, 0.5)}[t["kind"]]
+             "offpage": (1, 0.5, 0), "brace": (1, 0.5, 0), "end": (1, 0, 0), "ref": (0.6, 0, 0.8), "shield": (0, 0.5, 0.5)}[t["kind"]]
         shape.draw_circle((x, y), 3.2)
         shape.finish(color=c, width=1.2)
         if t["kind"] == "ref":

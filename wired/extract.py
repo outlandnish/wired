@@ -556,6 +556,9 @@ def extract_page(page, pno: int) -> dict:
         return (q[0] < M.near_l or q[0] > M.near_r) and _inside_any(q, blue, pad=3.0) \
             and any(_pt_seg_dist(q, a, b) < 2.5 for a, b in cut_curves)
 
+    brace_strokes = [(st.a, st.b) for st in geometry(page).strokes
+                     if st.kind == "c" and st.color is not None and max(st.color) < 0.35 and _dist(st.a, st.b) < 12]
+
     def _is_dashed(sg):
         return any(_pt_seg_dist(sg.a, a, b) < 0.5 and _pt_seg_dist(sg.b, a, b) < 0.5 for a, b in dashed_strokes)
     title = page_title(texts)
@@ -1458,6 +1461,13 @@ def extract_page(page, pno: int) -> dict:
                     terminals.append(Terminal(f"p{pno}:{side}{round(p[1])}", "offpage", p,
                                               extra={"side": side, "y": round(p[1], 1),
                                                      "thin": segs[si].width < 2}))
+                    extra_terms.add(len(terminals) - 1)
+                    term_segs.setdefault(len(terminals) - 1, set()).add(si)
+                    continue
+                # a lead ending at a "{" brace away from the page edge: the drawing continues elsewhere (a J/B
+                # relay's contacts drawn on another page). Recorded as such, not as a loose end
+                if real and not _inside_any(p, blue, pad=0) and any(_pt_seg_dist(p, a, b) < 3.5 for a, b in brace_strokes):
+                    terminals.append(Terminal(f"p{pno}:C{round(p[0])},{round(p[1])}", "brace", p))
                     extra_terms.add(len(terminals) - 1)
                     term_segs.setdefault(len(terminals) - 1, set()).add(si)
                     continue

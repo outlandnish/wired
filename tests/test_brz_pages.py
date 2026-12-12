@@ -479,3 +479,10 @@ def test_motor_inside_device_and_battery_ground():
     # the battery's - terminal goes to body ground
     w, r = links(52)
     assert frozenset(("GND:BODY", "PART:Battery-*B1")) in w
+
+
+def test_brace_ends():
+    # J/B relay contacts whose leads end in "{" braces mid-page continue elsewhere: recorded as such
+    w, r = links(71)
+    braces = {t["id"] for t in r["terminals"] if t["kind"] == "brace"}
+    assert any("RELAY:ACC2-*R1" in k and k & braces for k in w)
