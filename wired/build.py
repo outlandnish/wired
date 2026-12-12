@@ -121,7 +121,7 @@ def classify(conn: str, ctype_hint: str) -> str:
     return ctype_hint or "part"
 
 
-def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None, log=print):
+def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None, log=print, decisions: bool = True):
     t0 = time.time()
     doc = fitz.open(pdf_path)
     sysmap, circuits_end = systems_by_page(doc)
@@ -856,7 +856,11 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "buses": buses,
     }
     os.makedirs(out_dir, exist_ok=True)
-    apply_decisions(graph, pdf_path, log)
+    apply_service_manual(graph, pdf_path, log)
+    if decisions:                  # your answers; tests build without them
+        apply_decisions(graph, pdf_path, log)
+    else:
+        apply_decisions(graph, "", log)
     with open(os.path.join(out_dir, "graph.json"), "w") as f:
         json.dump(graph, f, separators=(",", ":"))
     with open(os.path.join(out_dir, "edges.csv"), "w", newline="") as f:
@@ -1090,6 +1094,40 @@ def split_same_name_fuses(pages, log):
                              json.dumps(pages[pn])).replace(f'"{c}"', f'"{c} {rt}"')
                 pages[pn] = json.loads(txt)
         log(f"fuse {c} drawn with ratings {sorted(rts)}: split by rating")
+
+
+def apply_service_manual(graph, pdf_path, log=print):
+    """ECU terminal tables and abbreviations read from service manuals (wired servicemanual ... -o
+    <manual>.service.json): each pin gets its description and test values; a pin with no name in the wiring
+    diagram gets the manual's symbol; differing names are kept for comparison."""
+    path = os.path.splitext(pdf_path)[0] + ".service.json"
+    try:
+        with open(path) as f:
+            sm = json.load(f)
+    except (OSError, ValueError):
+        return
+    named = matched = 0
+    differ = []
+    for pid, t in sm.get("terminals", {}).items():
+        n = graph["nodes"].get(pid)
+        if not n or n.get("kind") != "pin":
+            continue
+        matched += 1
+        fix = lambda x: re.sub(r"([a-z])- ([a-z])", r"\1\2", x or "")      # "posi- tion"
+        n["sm"] = {"symbol": t.get("symbol", ""), "desc": fix(t.get("desc")), "io": t.get("io", ""),
+                   "system": t.get("system", ""), "source": t.get("source", ""), "page": t.get("page"),
+                   "checks": [dict(c, cond=fix(c.get("cond")), value=fix(c.get("value"))) for c in t.get("checks", [])[:8]]}
+        sym = t.get("symbol", "")
+        if sym and not n.get("func"):
+            n["func"], n["func_from"] = sym, "service manual"
+            named += 1
+        elif sym and n.get("func") and n["func"].replace(" ", "") != sym.replace(" ", ""):
+            differ.append((pid, n["func"], sym))
+    graph["terms"] = sm.get("terms", {})
+    graph["service_sources"] = sm.get("sources", [])
+    graph["name_differences"] = differ
+    log(f"service manual: {matched} pins described, {named} named from it, {len(differ)} names differ; "
+        f"{len(graph['terms'])} abbreviations")
 
 
 def decisions_path(pdf_path):

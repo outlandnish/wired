@@ -937,6 +937,10 @@ def extract_page(page, pno: int) -> dict:
                 pin = f"*{side}{k}"            # unnumbered lead, named by where it leaves the body
                 if b.get("block"):             # an internal block's leads differ page to page, and a name can
                     pin = f"*p{pno}{b.get('nth', '')}{side}{k}"      # repeat on a page (three "I/F" blocks)
+                elif conn.startswith("RELAY:"):
+                    # a relay drawn without pin numbers is drawn mirrored on some pages (FR FOG: switch on the
+                    # left on p195, coil on the left on p367): its "top-left lead" is a different pin per page
+                    pin = f"*p{pno}{side}{k}"
                 terminals.append(Terminal(f"{conn}-{pin}", "pin", p_, conn, pin,
                                           {"ctype": "part", "radius": 4.5, "name": b.get("name", ""),
                                            "label": (p_[0] - 1, p_[1] - 1, p_[0] + 1, p_[1] + 1),

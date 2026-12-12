@@ -169,6 +169,9 @@
 .qn { background: #d9822b; color: #fff; border-radius: 8px; padding: 0 5px; font-size: 11px; }
 #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #222; color: #fff;
   padding: 7px 12px; border-radius: 6px; font-size: 13px; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 50; }
+.smd { margin: 4px 0 6px; font-size: 13px; }
+.smc table { font-size: 12px; margin-top: 4px; }
+.smc td { padding: 2px 6px 2px 0; vertical-align: top; }
 </style>
 </head>
 <body>
@@ -307,7 +310,9 @@ function deviceLinks(cid, pin, rel) {
   if (c.type === "fuse") return c.pins.filter(p => p !== pin);
   const b = c.behavior; if (!b) return [];
   if (b.kind === "diode") return SPREAD === "live" && ep === "A" ? [full("K")] : [];
-  if (b.kind === "resistor") return c.pins.filter(p => p !== pin);
+  // a load (resistor, lamp) passes a feed but ground doesn't flow back through it: a tail lamp's LED resistor
+  // between its feed and ground must not ground the whole tail feed
+  if (b.kind === "resistor") return SPREAD === "gnd" ? [] : c.pins.filter(p => p !== pin);
   const out = [];
   const pairs = closed => { for (const [a, z] of closed) { if (a === ep) out.push(full(z)); if (z === ep) out.push(full(a)); } };
   if (b.kind === "relay") {
@@ -654,6 +659,24 @@ function pinLabel(id) {
   const pin = m[3].startsWith("*") ? "lead" : `pin ${esc(m[3])}`;
   return `${esc(m[2])} <span class="sub">${m[1] === "FUSE" ? "fuse" : "relay"} · ${pin}</span>`;
 }
+/* what the service manual says about a pin: its symbol and meaning, and the voltages to expect when testing it */
+function termHint(sym) {                       // "IGSW" -> nothing; "ACC" -> "Accessory" from the terminology list
+  const t = (G.terms || {})[sym]; return t ? t.words : "";
+}
+function smHTML(nid) {
+  const n = G.nodes[nid] || {}, sm = n.sm;
+  if (!sm) return n.func ? `<div class="sub">${esc(n.func)}${termHint(n.func) ? " · " + esc(termHint(n.func)) : ""}</div>` : "";
+  const differs = n.func && sm.symbol && n.func.replace(/ /g, "") !== sm.symbol.replace(/ /g, "");
+  let h = `<div class="smd"><b>${esc(sm.symbol || n.func || "")}</b>${sm.desc ? " — " + esc(sm.desc) : ""}${sm.io ? ` <span class="sub">(${esc(sm.io.toLowerCase())})</span>` : ""}
+    ${differs ? `<div class="sub">wiring diagram calls it ${esc(n.func)}</div>` : ""}</div>`;
+  if (sm.checks && sm.checks.length) {
+    h += `<details class="smc"><summary class="sub">Test values (${sm.checks.length}) · ${esc(sm.system.split(" / ").pop())}</summary><table>
+      ${sm.checks.map(c => `<tr><td>${esc(c.cond)}${c.variant ? ` <span class="sub">${esc(c.variant)}</span>` : ""}</td><td class="code">${esc(c.value)}</td>
+        <td class="sub">vs ${esc(c.ref || "—")}</td></tr>`).join("")}</table>
+      <div class="sub">${esc(sm.source || "service manual")}, p. ${esc(String(sm.page))}</div></details>`;
+  }
+  return h;
+}
 const ANSWERED = {};
 function conflictOf(nid) { return (G.conflicts || []).find(q => q.pin === nid); }
 function questionHTML(nid) {
@@ -745,6 +768,7 @@ function selectPin(nid, stay) {
   const otherEnds = rAll.ends.filter(e => !shown.has(e) && (G.nodes[e] || {}).kind !== "shield").sort();
   let h = questionHTML(nid) + `<div class="card"><h2>${pinLabel(nid)}</h2>
     <div class="name">${esc(c ? c.name : "")} ${c ? `<span class="tag">${TYPE_LABEL[c.type]||c.type}</span>` : ""}</div>
+    ${smHTML(nid)}
     <div class="kv"><div>wire</div><div>${colorsOf(r.edges).map(chip).join(" ") || "—"}</div>
     ${c && c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
     <div>component</div><div>${c ? `<span class="link" data-comp="${esc(c.id)}">${esc(c.id)}</span>` : "—"}</div>
@@ -1288,7 +1312,7 @@ function pinRow(pid) {
   const dest = ends.slice(0, 2).map(e => `<span class="link" data-pin="${esc(e)}">${esc(lab(e))}</span> <span class="sub">${esc(compName(e).slice(0, 22))}</span>`).join("<br>")
     + (ends.length > 2 ? `<br><span class="sub">+${ends.length - 2}</span>` : "");
   const st = !SIMRES ? "" : SIMRES.live.has(pid) ? '<span class="lv" title="live">●</span>' : SIMRES.gnd.has(pid) ? '<span class="gd" title="ground">⏚</span>' : "";
-  return `<tr class="click" data-pin="${esc(pid)}"><td class="code">${st} ${esc(pid.slice(pid.lastIndexOf("-") + 1))}</td><td class="fn">${esc(n.func || "")} ${supplyTag(pid)}</td>
+  return `<tr class="click" data-pin="${esc(pid)}"><td class="code">${st} ${esc(pid.slice(pid.lastIndexOf("-") + 1))}</td><td class="fn" title="${esc(n.sm ? (n.sm.desc || "") : termHint(n.func || ""))}">${esc(n.func || "")} ${supplyTag(pid)}${n.sm && n.sm.desc ? `<div class="sub">${esc(n.sm.desc.slice(0, 34))}</div>` : ""}</td>
     <td>${pinColors(pid).map(chip).join(" ")}</td><td>${dest || '<span class="sub">—</span>'}</td></tr>`;
 }
 /* colours of the wires attached at this pin (not the whole circuit) */

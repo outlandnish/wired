@@ -242,7 +242,7 @@ def test_regressions_dec12(tmp_path):
     # a body labelled for two connectors (H27(A) / H28(B)): its B pins are H28, not junction A10(B)
     assert N["H28-1"]["func"] == "IG" and not any(a[0] == 273 for a in N["A10-12"]["at"])
     # J/B busbars continue across pages: IG1 NO.3 supply lead, junction A37 bus p109 -> p110
-    assert any("RELAY:IG1 NO.3-*L1" in (e["a"], e["b"]) for e in g["edges"])
+    assert any("RELAY:IG1 NO.3-*p58L1" in (e["a"], e["b"]) and "p58:L594" in (e["a"], e["b"]) for e in g["edges"])
     adj = {}
     for e in g["edges"]:
         adj.setdefault(e["a"], []).append(e["b"]); adj.setdefault(e["b"], []).append(e["a"])
@@ -485,7 +485,7 @@ def test_brace_ends():
     # J/B relay contacts whose leads end in "{" braces mid-page continue elsewhere: recorded as such
     w, r = links(71)
     braces = {t["id"] for t in r["terminals"] if t["kind"] == "brace"}
-    assert any("RELAY:ACC2-*R1" in k and k & braces for k in w)
+    assert any("RELAY:ACC2-*p71R1" in k and k & braces for k in w)
 
 
 def test_colour_conflicts_and_decisions(tmp_path):
@@ -495,7 +495,7 @@ def test_colour_conflicts_and_decisions(tmp_path):
     w, r = links(110)
     assert any(x["color"] == "B-O" for x in w.values() if "A54-1" in (x["a"], x["b"]) and x["kind"] == "wire")
     # the IGS relay feed is W-B on p53 (*2) and W-R on p63: asked about, and an answer recolours the whole wire
-    g = build(PDF, str(tmp_path), 53, 63, log=lambda *a: None)
+    g = build(PDF, str(tmp_path), 53, 63, log=lambda *a: None, decisions=False)
     assert any(q["pin"] == "RELAY:IGS-5" for q in g["conflicts"])
     pdf = tmp_path / "m.pdf"
     (tmp_path / "m.decisions.json").write_text(json.dumps(
@@ -534,3 +534,31 @@ def test_map_light_lamp_and_slide_switch():
     assert set(sw["reach"]) >= {"3", "1"} and sw["at_rest"] == ["3"]
     assert any("LAMP:p185-1-1" in k and "K3-2" in k for k in w)
     assert any("LAMP:p185-1-2" in k and "K3-" + sw["common"] in k for k in w)
+
+
+def test_service_manual_terminals(tmp_path):
+    import json
+    from wired.build import apply_service_manual
+    from wired.servicemanual import CELL
+    # terminal cells as the manuals print them
+    assert CELL.match("A33-1 (+B2) - A36-4 (E01)*1").groups()[:6] == ("A33", "1", "+B2", "A36", "4", "E01")
+    assert CELL.match("A73-4 (GND) ←→chassis ground").group(7) == "chassis ground"
+    assert CELL.match("3B-13 - chassis ground").group(1) == "3B"
+    # attached to pins: description and test values; an unnamed pin takes the manual's symbol
+    g = {"nodes": {"A33-27": {"kind": "pin", "func": "IGSW"}, "A33-9": {"kind": "pin"}}}
+    (tmp_path / "m.service.json").write_text(json.dumps({"sources": ["sm"], "terms": {"ACC": {"words": "Accessory"}},
+        "terminals": {"A33-27": {"symbol": "IGSW", "desc": "IG2 relay", "checks": [{"cond": "IG ON", "value": "10 to 13 V"}]},
+                      "A33-9": {"symbol": "THW", "desc": "Engine coolant temperature sensor", "checks": []}}}))
+    apply_service_manual(g, str(tmp_path / "m.pdf"), log=lambda *a: None)
+    assert g["nodes"]["A33-27"]["sm"]["desc"] == "IG2 relay"
+    assert g["nodes"]["A33-9"]["func"] == "THW" and g["terms"]["ACC"]["words"] == "Accessory"
+
+
+def test_mirrored_relay_leads_stay_apart():
+    # FR FOG relay is drawn without pin numbers, switch on the left on p195 and coil on the left on p367: its
+    # "top-left lead" is a different pin on each page, so unnumbered relay leads are named per page (this
+    # merge fed the grounded tail lamp feed onto the battery bus behind the VSC module)
+    for p in (195, 367):
+        w, r = links(p)
+        ids = {t["id"] for t in r["terminals"] if t["connector"] == "RELAY:FR FOG"}
+        assert ids and all(f"-*p{p}" in i for i in ids if "-*" in i)

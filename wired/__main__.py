@@ -7,6 +7,7 @@
   wired debug  manual.pdf 302 [png]         render a page with the extraction overlaid
   wired audit  out/graph.json               cross-page consistency checks (pin colour conflicts, joints, ...)
   wired coverage manual.pdf [--graph G]     is everything drawn in the graph? (strokes, pins, loose ends)
+  wired servicemanual sm.pdf [sm2.pdf] -o manual.service.json   ECU terminal tables + abbreviations
   wired diff old.json new.json              pins that gained / lost connections between two builds
 """
 import argparse
@@ -30,6 +31,7 @@ def main(argv=None):
     df = sub.add_parser("diff"); df.add_argument("old"); df.add_argument("new"); df.add_argument("-n", type=int, default=20)
     cv = sub.add_parser("coverage"); cv.add_argument("pdf"); cv.add_argument("--graph", default="out/graph.json")
     cv.add_argument("-p", "--pages", default=""); cv.add_argument("-n", type=int, default=20)
+    sm = sub.add_parser("servicemanual"); sm.add_argument("pdfs", nargs="+"); sm.add_argument("-o", "--out", required=True)
     d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")
     a = ap.parse_args(argv)
 
@@ -49,6 +51,9 @@ def main(argv=None):
     elif a.cmd == "audit":
         from .audit import audit
         audit(a.graph, a.n)
+    elif a.cmd == "servicemanual":
+        from .servicemanual import main as sm_main
+        sm_main(a.pdfs, a.out)
     elif a.cmd == "diff":
         from .diff import diff
         diff(a.old, a.new, limit=a.n)
