@@ -1243,7 +1243,13 @@ def extract_page(page, pno: int) -> dict:
         da = str(g.get("dashes") or "[] 0")
         if da.startswith("[]") or not g.get("color"):
             continue
-        dashed_lines += [((it[1].x, it[1].y), (it[2].x, it[2].y)) for it in g["items"] if it[0] == "l"]
+        for it in g["items"]:
+            if it[0] == "l":
+                dashed_lines.append(((it[1].x, it[1].y), (it[2].x, it[2].y)))
+            elif it[0] == "qu":          # some shield boxes are drawn as a quad: its four sides
+                q = it[1]
+                pts = [(q.ul.x, q.ul.y), (q.ur.x, q.ur.y), (q.lr.x, q.lr.y), (q.ll.x, q.ll.y)]
+                dashed_lines += [(pts[k], pts[(k + 1) % 4]) for k in range(4)]
     # split into separate polylines (one per shield)
     ufd = UF()
     for i, (a, b) in enumerate(dashed_lines):
