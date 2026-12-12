@@ -123,7 +123,7 @@ def ecu_rules(graph):
     for a pin grounded inside the unit ("Always -> less than 1 ohm"), {pin: {"drive": {state: "high"|"low"}}}
     for an output the unit switches ("IG ON -> 10 to 13 V", "Cranking -> 0 to 1 V"). Inputs are left to
     whatever drives them; a state the manual contradicts itself on is left out."""
-    out = {}
+    out, inputs = {}, {}
     for pid, n in graph["nodes"].items():
         sm = n.get("sm")
         if not sm or not is_ecu(graph, n.get("connector")):
@@ -132,12 +132,17 @@ def ecu_rules(graph):
         output_ok = not re.fullmatch(r"\+B\w*|BATT?\w*|IG\d?|IGSW|\+BM", n.get("func") or "")
         io = (sm.get("io") or "").lower()
         desc = sm.get("desc") or ""
-        output = output_ok and io == "output" or output_ok and (not io or io == "-") and not (_INPUTISH.search(desc) and not _OUTPUTISH.search(desc))
-        by_state, gnd, system = defaultdict(set), False, ""
+        # an input/output line (immobiliser comms) idles at a level one of the two units holds it at
+        output = output_ok and "output" in io or output_ok and (not io or io == "-") and not (_INPUTISH.search(desc) and not _OUTPUTISH.search(desc))
+        by_state, in_state, gnd, system = defaultdict(set), defaultdict(set), False, ""
         for chk in sm.get("checks", []):
             for st, cls in expectations(chk.get("cond"), chk.get("value")):
                 if st == "*" and cls == "ground":
                     gnd = True
+                elif st and cls in ("high", "low") and not output and output_ok:
+                    for s in (STATES if st == "*" else (st,)):
+                        in_state[s].add(cls)
+                    system = system or chk.get("system") or sm.get("system", "")
                 elif st and cls in ("high", "low") and output:
                     for s in (STATES if st == "*" else (st,)):
                         by_state[s].add(cls)
@@ -151,7 +156,42 @@ def ecu_rules(graph):
             rule["system"] = system or sm.get("system", "")
         if rule:
             out[pid] = rule
+        elif by_in := {s: next(iter(v)) for s, v in in_state.items() if len(v) == 1}:
+            inputs[pid] = (by_in, system or sm.get("system", ""))
+    # an input the manual reads high or low is driven by the output at the other end of its wire (the ECM reads
+    # STSW high while cranking: the certification ECU's starter request output, whose own row needs a pedal)
+    for pid, (lvls, system) in inputs.items():
+        for q in _wired_to(graph, pid):
+            qn = graph["nodes"].get(q, {})
+            if q in out or "output" not in ((qn.get("sm") or {}).get("io") or "").lower() \
+                    or not is_ecu(graph, qn.get("connector")):
+                continue
+            out[q] = {"drive": dict(lvls), "system": system, "from": pid}
     return out
+
+
+def _wired_to(graph, pid):
+    """Pins at the other ends of a pin's wire: through splices and in-line connectors, not through parts."""
+    by = defaultdict(list)
+    for e in graph["edges"]:
+        if e["kind"] in ("wire", "jb", "internal"):
+            by[e["a"]].append(e["b"])
+            by[e["b"]].append(e["a"])
+    N, C = graph["nodes"], graph.get("components") or {}
+    seen, st, ends = {pid}, [pid], []
+    while st:
+        x = st.pop()
+        for y in by[x]:
+            if y in seen:
+                continue
+            seen.add(y)
+            n = N.get(y, {})
+            c = C.get(n.get("connector"), {})
+            if n.get("kind") == "pin" and c.get("type") == "part":
+                ends.append(y)
+            else:
+                st.append(y)
+    return ends
 
 
 # ---------------------------------------------------------------- run

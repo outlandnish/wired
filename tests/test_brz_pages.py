@@ -610,5 +610,21 @@ def test_ecu_rules_from_the_service_manual(tmp_path):
     assert start.rel.get("RELAY:ST") and on.rel.get("RELAY:ACC1") and on.rel.get("RELAY:IG2")
     # the body ECU feeds its headlamp / dimmer relay coils; they stay off until it pulls the other end down
     assert "A73-2" in on.live and not on.rel.get("RELAY:H-LP")
+    # the certification ECU's starter request: its own row needs a pedal, so it follows what the ECM reads
+    assert rules["D48-7"].get("from") == "A33-17" and rules["D48-7"]["drive"]["START"] == "high"
+    assert "A33-17" in start.live
     rows = validate(g, options=car, log=lambda *a: None)
     assert sum(not r["ok"] for r in rows) <= 4 and sum(r["ok"] for r in rows) >= 120
+
+
+def test_redrawn_elements_listed_once(tmp_path):
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    C = g["components"]
+    # the meter's turn resistors and LEDs are drawn on p167 and again on p326: one part each, both pages
+    assert "RES:p326-2" not in C and set(C["RES:p167-2"]["pages"]) >= {167, 326}
+    assert "DIODE:p326-2" not in C and set(C["DIODE:p167-2"]["pages"]) >= {167, 326}
+    ends = {e["b"] if e["a"] == "D7-21" else e["a"] for e in g["edges"] if "D7-21" in (e["a"], e["b"])}
+    assert "RES:p167-2-1" in ends and not any(x.startswith("RES:p326") for x in ends)
+    # alike parts side by side on one page stay two parts (in parallel)
+    assert "DIODE:p296-1" in C and "DIODE:p296-2" in C

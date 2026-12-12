@@ -706,6 +706,14 @@ $("#ov").addEventListener("click", ev => {
    right colour, or say both are real (two wires, or a bridge); the answer is saved next to the manual and the
    next build applies it. */
 /* "FUSE:AM2 NO.1-2" is pin 2 of fuse AM2 NO.1, not NO.1 and NO.2: fuses and relays read "AM2 NO.1 · pin 2" */
+/* the far end of a connection: its unit, what the pin is called there (A35-22 is the ECM's VCP2), and for a part
+   drawn inside a device on several pages, the pages it's on */
+function endHTML(pid, c, n) {
+  const fn = n.func || (n.sm && n.sm.symbol) || "";
+  const pages = c && c.id && /^(RES|DIODE|LAMP):/.test(c.id) && (c.pages || []).length > 1
+    ? ` <span class="sub">p. ${c.pages.join(", ")}</span>` : "";
+  return `${esc(c ? c.name : "")}${fn ? ` <span class="code sub">${esc(fn)}</span>` : ""}${pages}`;
+}
 function pinLabel(id) {
   const m = /^(FUSE|RELAY):(.+)-([^-]+)$/.exec(id || "");
   if (!m) return esc(id);
@@ -844,17 +852,18 @@ function selectPin(nid, stay) {
       continue;
     }
     if (en.kind === "shield") continue;
-    h += `<tr class="click" data-pin="${esc(e)}"><td class="code">${pinLabel(e)}</td><td>${esc(ec ? ec.name : "")}</td></tr>`;
+    h += `<tr class="click" data-pin="${esc(e)}"><td class="code">${pinLabel(e)}</td><td>${endHTML(e, ec, en)}</td></tr>`;
   }
   if (otherEnds.length) {
     const tag = esc(variantsOf([...rAll.edges].filter(ei => !edgeOK(ei)))) || "other variant";
     for (const e of otherEnds) {
       const ec = comp(e);
-      h += `<tr class="click dim" data-pin="${esc(e)}" title="hidden by vehicle options"><td class="code">${pinLabel(e)}</td><td>${esc(ec ? ec.name : "")} <span class="sub">${tag} only</span></td></tr>`;
+      h += `<tr class="click dim" data-pin="${esc(e)}" title="hidden by vehicle options"><td class="code">${pinLabel(e)}</td><td>${endHTML(e, ec, G.nodes[e] || {})} <span class="sub">${tag} only</span></td></tr>`;
     }
   }
   h += "</table>";
-  if (r.via.length) h += `<div class="h">Passes through</div><div class="card code" style="font-size:12px">${r.via.sort().map(v => `<span class="link" data-pin="${esc(v)}">${esc(v)}</span>`).join(" · ")}</div>`;
+  if (r.via.length) h += `<div class="h">Passes through</div><div class="card code" style="font-size:12px">${r.via.sort().map(v => `<span class="link" data-pin="${esc(v)}">${esc(v)}</span>${
+    (G.nodes[v] || {}).func ? ` <span class="sub">${esc(G.nodes[v].func)}</span>` : ""}`).join(" · ")}</div>`;
   $("#insp").innerHTML = h;
   bindInsp();
   const onPage = n.at.find(a => a[0] === cur);

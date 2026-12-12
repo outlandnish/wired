@@ -848,6 +848,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                 nodes.pop(p, None)
             edges[:] = [e for e in edges if e["a"] not in comps[cid]["pins"] and e["b"] not in comps[cid]["pins"]]
             del comps[cid]
+    merge_redrawn_elements(comps, nodes, edges, log)
     for c in comps.values():
         if c.get("device"):
             c["device"] = [d for d in c["device"] if d in comps]
@@ -907,6 +908,65 @@ BUS_KINDS = [   # signal (pin function) patterns -> bus kind
     ("Transponder", r"^TXCT$"),
     ("Diagnostic", r"^(TC|SIL|TS)$"),
 ]
+
+
+ELEMENT = ("RES:", "DIODE:", "LAMP:")
+
+
+def merge_redrawn_elements(comps, nodes, edges, log=print):
+    """A resistor, diode or bulb inside a device is drawn again on every page that shows the device (the meter's
+    turn resistor on p167 and p326): when copies have the same name and every lead goes to the same places, they
+    are one part, listed once with all its pages."""
+    owner = {p: cid for cid, c in comps.items() if cid.startswith(ELEMENT) for p in c["pins"]}
+    nb = defaultdict(set)
+    for e in edges:
+        nb[e["a"]].add(e["b"])
+        nb[e["b"]].add(e["a"])
+    elems = [cid for cid, c in comps.items() if cid.startswith(ELEMENT) and all(nb[p] for p in c["pins"])]
+    # partition refinement: copies are the same part only if their neighbours are (recursively) the same too
+    label = {cid: (cid.split(":")[0], comps[cid]["name"]) for cid in elems}
+    while True:
+        canon = lambda x: (label.get(owner[x]), x[x.rfind("-") + 1:]) if x in owner else x
+        new = {cid: (label[cid], tuple(sorted((p[p.rfind("-") + 1:], tuple(sorted(map(repr, map(canon, nb[p])))))
+                                              for p in comps[cid]["pins"]))) for cid in elems}
+        ids = {v: i for i, v in enumerate(sorted(set(map(repr, new.values()))))}
+        new = {cid: ids[repr(v)] for cid, v in new.items()}
+        if len(set(new.values())) == len(set(label.values())):
+            break
+        label = new
+    groups = defaultdict(list)
+    for cid in elems:
+        groups[label[cid]].append(cid)
+    rename = {}
+    for key, cids in groups.items():
+        pg = [p for k in cids for p in comps[k].get("pages") or []]
+        if len(cids) < 2 or len(pg) != len(set(pg)):
+            continue            # two alike on one page are two parts (in parallel), not a redrawing
+        cids.sort(key=lambda k: (min(comps[k].get("pages") or [0]), k))
+        keep = comps[cids[0]]
+        for cid in cids[1:]:
+            c = comps.pop(cid)
+            keep["pages"] = sorted(set(keep.get("pages") or []) | set(c.get("pages") or []))
+            for p in c["pins"]:
+                q = f"{cids[0]}-{p[p.rfind('-') + 1:]}"
+                rename[p] = q
+                old = nodes.pop(p, {})
+                kn = nodes.get(q)
+                if kn is not None:
+                    kn["at"] = (kn.get("at") or []) + [a for a in old.get("at") or [] if a not in (kn.get("at") or [])]
+    if not rename:
+        return
+    seen = set()
+    out = []
+    for e in edges:
+        e["a"], e["b"] = rename.get(e["a"], e["a"]), rename.get(e["b"], e["b"])
+        k = (e["a"], e["b"], e["kind"], e.get("color"), e.get("page"))
+        if e["a"] == e["b"] or k in seen:
+            continue
+        seen.add(k)
+        out.append(e)
+    edges[:] = out
+    log(f"redrawn elements: {len({v.rsplit('-', 1)[0] for v in rename})} copies merged into the part they repeat")
 
 
 def find_buses(comps, nodes, edges):
