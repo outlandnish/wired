@@ -62,6 +62,7 @@ class Sim:
         self.opt = options or {}            # vehicle options: {"A/T": False, ...}
         # driver inputs ({"brake": "pressed"}) become switch overrides; anything set by hand wins
         cat = graph.get("inputs") if graph.get("inputs") is not None else resolve(graph)
+        self.inputs = dict(inputs or {})
         self.ovr = {**input_overrides(cat, inputs or {}, state), **dict(overrides or {})}
         self.adj = defaultdict(list)
         for i, e in enumerate(graph["edges"]):
@@ -255,15 +256,16 @@ class Sim:
         autos = [(d, o, allow[d]) for d in allow for o in self.ecu_outputs() if o["driver"] == d]
         live, gnd = set(), set()
         logic = (self.G.get("ecu_logic") or []) if self.use_ecu else []
-        l_sink, l_rel = [], set()
+        l_sink, l_rel, l_feed = [], set(), []
         for _ in range(16):
             srcs = base_s + [d for d, o, a in autos if a != "gnd" and o["other"] in gnd and o["other"] not in live]
             grounds = base_g + [d for d, o, a in autos if a != "src" and o["other"] in live] + l_sink
             pl, pg = len(live), len(gnd)
             gnd = self.spread(grounds, rel, "gnd")
-            live = self.spread(srcs + [p for p in self.pullups if p not in gnd], rel, "live", gnd)
+            live = self.spread(srcs + [p for p in self.pullups if p not in gnd] + l_feed, rel, "live", gnd)
             # the body ECU's reaction to the switches it reads (wired/logic.py): relays it turns on, lamps it sinks
-            act = active(logic, gnd)
+            act = active(logic, gnd, live, self.inputs, self.state)
+            l_feed = [p for r in act for p in r.get("feed") or []]
             l_sink = [p for r in act for p in r["sink"]]
             l_rel = {x for r in act for x in r["relays"]}
             changed = False
@@ -277,6 +279,6 @@ class Sim:
                     rel[c["id"]] = on
                     why[c["id"]] = "coil"
                     changed = True
-            if not changed and len(live) == pl and len(gnd) == pg and set(l_sink) <= gnd:
+            if not changed and len(live) == pl and len(gnd) == pg and set(l_sink) <= gnd and set(l_feed) <= live:
                 break
         return Result(live, gnd, rel, frozenset(manual))

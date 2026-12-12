@@ -49,12 +49,15 @@ def resolve(graph):
     T, H, HU, HF = (_switch_pin(graph, sw, t) for t in ("T", "H", "HU", "HF")) if sw else (None,) * 4
     tail, hlp, dim = _relay(graph, "TAIL"), _relay(graph, "H-LP"), _relay(graph, "DIM")
 
-    def add(label, any_gnd=(), all_gnd=(), relays=(), sink=()):
+    def add(label, any_gnd=(), all_gnd=(), relays=(), sink=(), feed=(), all_live=(), when=None, unit="Main Body ECU",
+            states=None):
         any_gnd, all_gnd = [p for p in any_gnd if p], [p for p in all_gnd if p]
-        relays, sink = [r for r in relays if r], [p for p in sink if p]
-        if (any_gnd or all_gnd) and (relays or sink) and None not in all_gnd:
-            rules.append({"label": label, "any_gnd": any_gnd, "all_gnd": all_gnd, "relays": relays, "sink": sink,
-                          "unit": "Main Body ECU", "source": "assumed"})
+        relays, sink, feed = [r for r in relays if r], [p for p in sink if p], [p for p in feed if p]
+        if (any_gnd or all_gnd or when or states) and (relays or sink or feed) and None not in all_gnd \
+                and None not in all_live:
+            rules.append({"label": label, "any_gnd": any_gnd, "all_gnd": all_gnd, "all_live": list(all_live),
+                          "when": when, "states": states, "relays": relays, "sink": sink, "feed": feed,
+                          "unit": unit, "source": "assumed"})
     add("Light switch TAIL or HEAD: tail lights", any_gnd=[T, H], relays=[tail])
     add("Light switch HEAD: headlamps", any_gnd=[H], relays=[hlp])
     if H and HU:
@@ -64,10 +67,55 @@ def resolve(graph):
              if re.search(r"door courtesy (light )?switch", c.get("name") or "", re.I) and f"{cid}-1" in graph["nodes"]]
     add("A door open: courtesy and room lights", any_gnd=sorted(doors),
         sink=[_unit_pin(graph, r"main body ecu", f) for f in ("FLCL", "FRCL", "DOMR")])
+    # the turn signal flasher (a unit of its own): EL / ER grounded by the turn switch with IG on, or EHW by the
+    # hazard switch on +B, drive the LL / LR lamp lines (blinking; shown as on)
+    fl = _comp(graph, r"^turn signal flasher")
+    if fl:
+        fp = lambda f: next((p for p in graph["components"][fl]["pins"] if graph["nodes"][p].get("func") == f), None)
+        add("Flasher: left turn (blinking)", all_gnd=[fp("EL")], all_live=[fp("IG")], feed=[fp("LL")], unit="Turn Signal Flasher")
+        add("Flasher: right turn (blinking)", all_gnd=[fp("ER")], all_live=[fp("IG")], feed=[fp("LR")], unit="Turn Signal Flasher")
+        add("Flasher: hazards (blinking)", all_gnd=[fp("EHW")], all_live=[fp("+B")], feed=[fp("LL"), fp("LR")],
+            unit="Turn Signal Flasher")
+    # front fog: the switch grounds the body ECU's FFOG input; it pulls the FR FOG relay's coil (fed from the
+    # TAIL fuse, so fogs only with the tail lights on)
+    add("Front fog switch: FR FOG relay", any_gnd=[_unit_pin(graph, r"main body ecu", "FFOG")],
+        sink=[_coil_pin_on(graph, "FR FOG", r"main body ecu")])
+    # rear defogger: the button grounds the body ECU's RDSW input; it pulls the RR DEF relay's coil to ground
+    # (in the car it toggles, with a timer: here it's on while the button is set)
+    add("Rear defogger button: RR DEF relay", any_gnd=[_unit_pin(graph, r"main body ecu", "RDSW")],
+        sink=[_coil_pin_on(graph, "RR DEF", r"main body ecu")])
+    # door locks: the body ECU pulses the lock / unlock relays on a request (key fob, door lock switch);
+    # here a request holds them on
+    lock, dul, pul, bk = (_coil_pin_on(graph, r, r"main body ecu") for r in ("A DR LOCK/SET", "D DR UNLOCK",
+                                                                             "P DR UNLOCK", "BK/DR"))
+    add("Lock request: lock relay", when=["locks", "lock"], sink=[lock])
+    add("Unlock request: both unlock relays", when=["locks", "unlock"], sink=[dul, pul])
+    add("Driver unlock request: driver's unlock relay", when=["locks", "unlock driver"], sink=[dul])
+    add("Trunk request: back door relay", when=["locks", "open trunk"], sink=[bk])
+    # a relay whose coil the diagram never draws (both ends run off into braces): the wiper relay feeds the
+    # WIPER and WASHER fuses; like the ACC relays it's on with the ignition and dropped while cranking
+    wip = _relay(graph, "WIPER")
+    if wip and not any((graph["components"][wip].get("behavior") or {}).get("coil_drivers", {}).values()):
+        add("WIPER relay: on with the ignition, off while cranking (its coil isn't drawn)", relays=[wip],
+            states=["ON", "RUN"], unit="J/B")
     return rules
 
 
-def active(rules, gnd):
-    """The rules whose switch lines are grounded now."""
+def _coil_pin_on(graph, relay, unit_rx):
+    """The pin of a unit that a relay's coil is wired to (the body ECU end of a lock relay's coil)."""
+    c = graph["components"].get(f"RELAY:{relay}") or {}
+    for ds in ((c.get("behavior") or {}).get("coil_drivers") or {}).values():
+        for d in ds:
+            u = graph["components"].get((graph["nodes"].get(d) or {}).get("connector"), {})
+            if re.search(unit_rx, u.get("name") or "", re.I):
+                return d
+    return None
+
+
+def active(rules, gnd, live=frozenset(), inputs=None, state=None):
+    """The rules whose switch lines are grounded (and supplies live, request set, power state right) now."""
+    inputs = inputs or {}
     return [r for r in rules if (not r["any_gnd"] or any(p in gnd for p in r["any_gnd"]))
-            and all(p in gnd for p in r["all_gnd"])]
+            and all(p in gnd for p in r["all_gnd"]) and all(p in live for p in r.get("all_live") or [])
+            and (not r.get("when") or inputs.get(r["when"][0]) == r["when"][1])
+            and (not r.get("states") or state in r["states"])]

@@ -704,3 +704,31 @@ def test_wiring_gaps_closed(tmp_path):
     car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
     on = Sim(g, state="ON", options=car).run()
     assert all(on.rel.get(r) for r in ("RELAY:IG1 NO.1", "RELAY:IG2", "RELAY:EFI MAIN1"))
+
+
+def test_more_body_functions(tmp_path):
+    from wired.build import build
+    from wired.sim import Sim
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
+    run = lambda st, **ins: Sim(g, state=st, options=car, inputs=ins).run()
+    # turn signals need IG; hazards work on +B
+    assert "D61-3" in run("ON", turn="left").live and "D61-3" not in run("OFF", turn="left").live
+    hz = run("OFF", hazard="on")
+    assert "D61-2" in hz.live and "D61-3" in hz.live
+    # the horn button grounds the horn relay's coil through the roll connector (wiring only)
+    assert run("OFF", horn="pressed").rel.get("RELAY:HORN") and not run("OFF").rel.get("RELAY:HORN")
+    # rear defogger: RR DEF on (IG-fed coil), which also pulls in the mirror heater relay
+    df = run("ON", rear_defog="on")
+    assert df.rel.get("RELAY:RR DEF") and df.rel.get("RELAY:MIR HTR")
+    # locks: one relay per request
+    on = lambda r: {k for k, v in r.rel.items() if v and k in ("RELAY:A DR LOCK/SET", "RELAY:D DR UNLOCK",
+                                                                "RELAY:P DR UNLOCK", "RELAY:BK/DR")}
+    assert on(run("OFF", locks="lock")) == {"RELAY:A DR LOCK/SET"}
+    assert on(run("OFF", locks="unlock")) == {"RELAY:D DR UNLOCK", "RELAY:P DR UNLOCK"}
+    assert on(run("OFF", locks="open trunk")) == {"RELAY:BK/DR"} and on(run("OFF")) == set()
+    # wipers: the WIPER relay (coil not drawn) feeds them with the ignition on, not while cranking
+    assert "A55-5" in run("ON", wiper="Low").live and "A55-3" in run("ON", wiper="High").live
+    assert "A55-5" not in run("START", wiper="Low").live and "A1-1" in run("ON", washer="On").live
+    # front fogs: the FR FOG coil (joined across its drawings) is fed from TAIL: fog needs the tail lights
+    assert not run("ON", fog="on").rel.get("RELAY:FR FOG") and run("ON", fog="on", lights="Tail").rel.get("RELAY:FR FOG")

@@ -960,7 +960,9 @@ def unify_relay_leads(comps, nodes, edges, pages, alias, log=print):
         base = b.get("page")
         sw0 = b.get("switches") or []
         coil0 = b.get("coil") or []
-        for pn, r in pages.items():
+        # what each coil end of the reading is wired to, growing as other drawings are joined to it
+        seen_as = {x: [f"{rid}-{x}"] for x in coil0}
+        for pn, r in sorted(pages.items()):
             if pn == base:
                 continue
             bp = next((v for k, v in r.get("behaviors", {}).items() if alias.get(k, k) == rid), None)
@@ -978,12 +980,17 @@ def unify_relay_leads(comps, nodes, edges, pages, alias, log=print):
                 continue
             c1 = bp.get("coil") or []
             if len(c1) == 2 and len(coil0) == 2:
-                A = [anchors(f"{rid}-{x}", rid) for x in coil0]
+                A = [set().union(*(anchors(y, rid) for y in seen_as[x])) for x in coil0]
                 B = [anchors(f"{rid}-{x}", rid) for x in c1]
                 same = len(A[0] & B[0]) + len(A[1] & B[1])
                 swap = len(A[0] & B[1]) + len(A[1] & B[0])
+                if same == swap == 0 and not A[0] and not A[1] and (B[0] or B[1]):
+                    same = 1                  # the reading's coil goes nowhere (braces): either way round will do
                 if same != swap:
-                    m.update(zip(c1, coil0) if same > swap else zip(c1, coil0[::-1]))
+                    pair = list(zip(c1, coil0) if same > swap else zip(c1, coil0[::-1]))
+                    m.update(pair)
+                    for x, y in pair:
+                        seen_as[y].append(f"{rid}-{x}")
             for x, y in m.items():
                 if x != y and f"{rid}-{x}" in nodes and f"{rid}-{y}" in nodes:
                     rename[f"{rid}-{x}"] = f"{rid}-{y}"

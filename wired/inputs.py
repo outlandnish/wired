@@ -34,6 +34,8 @@ CATALOG = [
      "parts": [(r"door courtesy (light )?switch.*\bRH\b", {"open": "pressed"})]},
     {"id": "lights", "label": "Light switch", "settings": ["Off", "Tail", "Head", "AUTO"],
      "parts": [(r"^headlight dimmer switch", {s: s for s in ("Off", "Tail", "Head", "AUTO")})]},
+    {"id": "fog", "label": "Front fog switch", "settings": ["off", "on"],
+     "parts": [(r"^main body ecu", {"on": "gnd:@FFOG"})]},
     {"id": "beam", "label": "Headlight beam", "settings": ["Low", "High", "Flash"],
      "parts": [(r"^headlight dimmer switch", {s: s for s in ("Low", "High", "Flash")})]},
     {"id": "rheostat", "label": "Light control rheostat", "settings": ["off", "on"],
@@ -50,6 +52,20 @@ CATALOG = [
      "parts": [(r"^seat heater switch RH", {s: s for s in ("Off", "Low", "High")})]},
     {"id": "trunk_button", "label": "Trunk opener button", "settings": ["released", "pressed"],
      "parts": [(r"^luggage door opening switch", {"pressed": "pressed"})]},
+    # switches the diagram draws as a line into another unit: the input grounds that line ("gnd:@EL" = the pin
+    # named EL, "gnd:*" = the part's only pin)
+    {"id": "turn", "label": "Turn signal", "settings": ["off", "left", "right"],
+     "parts": [(r"^turn signal flasher", {"left": "gnd:@EL", "right": "gnd:@ER"})]},
+    {"id": "hazard", "label": "Hazard switch", "settings": ["off", "on"],
+     "parts": [(r"^turn signal flasher", {"on": "gnd:@EHW"})]},
+    {"id": "horn", "label": "Horn button", "settings": ["released", "pressed"],
+     "parts": [(r"^horn button", {"pressed": "gnd:*"})]},
+    {"id": "rear_defog", "label": "Rear defogger button", "settings": ["off", "on"],
+     "parts": [(r"heater control", {"on": "gnd:@RDEF+"})]},
+    # a request the body ECU gets over the air or from a door switch it reads internally: no switch to set,
+    # the body ECU rules act on the setting itself (wired/logic.py)
+    {"id": "locks", "label": "Door lock request", "settings": ["none", "lock", "unlock", "unlock driver",
+                                                                "open trunk"], "parts": [], "abstract": True},
     # not a control, but follows the engine: oil pressure opens the switch once it runs
     {"id": "oil_pressure", "label": "Engine oil pressure", "settings": ["none", "normal"],
      "parts": [(r"^engine oil pressure switch", {"normal": "pressed"})], "by_state": {"RUN": "normal"}},
@@ -63,6 +79,14 @@ def _table_for(b, value):
     return None
 
 
+def _pin_of(graph, c, ref):
+    if ref == "*":
+        return c["pins"][0] if len(c["pins"]) == 1 else None
+    if ref.startswith("@"):
+        return next((p for p in c["pins"] if (graph["nodes"].get(p) or {}).get("func") == ref[1:]), None)
+    return f"{c['id']}-{ref}" if f"{c['id']}-{ref}" in graph["nodes"] else None
+
+
 def resolve(graph):
     """The catalog, tied to this diagram's switches; inputs with no matching switch are left out."""
     comps = graph["components"]
@@ -72,11 +96,20 @@ def resolve(graph):
         for rx, m in inp["parts"]:
             for cid, c in sorted(comps.items()):
                 b = c.get("behavior") or {}
-                if not re.search(rx, c.get("name") or "", re.I) or b.get("kind") in (None, "relay", "diode", "resistor"):
+                if not re.search(rx, c.get("name") or "", re.I):
+                    continue
+                grounding = all(v.startswith("gnd:") for v in m.values())
+                if not grounding and b.get("kind") in (None, "relay", "diode", "resistor"):
                     continue
                 keyed = {}
                 for setting, vals in m.items():
                     for val in vals.split("|"):          # alternatives: a plain switch or a position table
+                        if val.startswith("gnd:"):
+                            pin = _pin_of(graph, c, val[4:])
+                            if pin:
+                                keyed[setting] = [f"drive:{pin}", "low"]
+                                break
+                            continue
                         if b.get("tables"):
                             ti = _table_for(b, val)
                             if ti is not None:
@@ -88,7 +121,7 @@ def resolve(graph):
                 if len(keyed) >= min(2, len(m)):         # a washer table's "Off" alone isn't the wiper
                     # settings this switch doesn't name put it back as drawn (or at its table's rest position)
                     parts.append({"cid": cid, "map": keyed})
-        if parts:
+        if parts or inp.get("abstract"):
             out.append({"id": inp["id"], "label": inp["label"], "settings": inp["settings"],
                         "default": inp["settings"][0], "by_state": inp.get("by_state", {}), "parts": parts})
     return out

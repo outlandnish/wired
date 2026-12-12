@@ -240,14 +240,20 @@ function setInput(id, v) {
   try { localStorage.setItem("wired-inputs", JSON.stringify(INPUTS)); } catch (e) {}
   refreshAll();
 }
-/* override for a key: set by hand first, then what the driver inputs (and the power state) imply */
-function ov(key) {
-  if (key in OVR) return OVR[key];
+/* overrides the driver inputs (and the power state) imply: {key: value} */
+function inputOvr() {
+  const out = {};
   for (const inp of G.inputs || []) {
     const s = INPUTS[inp.id] || (inp.by_state || {})[STATE || ""] || inp.default;
-    for (const p of inp.parts) { const kv = p.map[s]; if (kv && kv[0] === key) return kv[1]; }
+    for (const p of inp.parts) { const kv = p.map[s]; if (kv) out[kv[0]] = kv[1]; }
   }
-  return undefined;
+  return out;
+}
+/* override for a key: set by hand first, then the driver inputs */
+let INOVR = null;     // inputOvr() for the simulation running now
+function ov(key) {
+  if (key in OVR) return OVR[key];
+  return (INOVR || inputOvr())[key];
 }
 /* contacts a switch blade closes: as drawn (normally-closed / a selector's resting contact), "pressed" (the
    normally-open ones instead), "to:<pin>", "open", "closed" (all) */
@@ -429,6 +435,10 @@ function ecuRules() {
 /* Internal grounds first; then an output the manual reads high that nothing in the wiring feeds is the unit
    sourcing it, and one read low that the wiring pulls up is the unit sinking it (a low-side driver). */
 function simulate() {
+  INOVR = inputOvr();
+  try { return simulate1(); } finally { INOVR = null; }
+}
+function simulate1() {
   const r = ecuRules();
   const ruled = Object.keys(RULED);
   const first = solve([], r.gnd, new Set([...r.gnd, ...ruled]));
@@ -441,7 +451,7 @@ function solve(ecuSrc, ecuGnd, manual) {
   const relays = Object.values(G.components).filter(c => c.behavior && c.behavior.kind === "relay");
   // overrides are final; every other relay pulls in from its coil
   for (const c of relays) if (c.id in OVR) { rel[c.id] = OVR[c.id] === "on"; why[c.id] = "override"; }
-  const driven = (lvl) => Object.entries(OVR).filter(([k, v]) => k.startsWith("drive:") && v === lvl).map(([k]) => k.slice(6));
+  const driven = (lvl) => Object.entries({ ...inputOvr(), ...OVR }).filter(([k, v]) => k.startsWith("drive:") && v === lvl).map(([k]) => k.slice(6));
   const baseG = Object.keys(G.nodes).filter(k => G.nodes[k].kind === "ground").concat(driven("low"), ecuGnd);
   const baseS = (G.sources || []).concat(driven("high"), ecuSrc);
   // "auto" outputs act like an ECU switching a relay coil: sink when the far side of the coil is live,
@@ -458,15 +468,18 @@ function solve(ecuSrc, ecuGnd, manual) {
   let live = new Set(), gnd = new Set(), it = 0;
   // the body ECU's reaction to the switches it reads (assumed usual rules, see wired/logic.py)
   const logic = NO_ECU ? [] : (G.ecu_logic || []);
-  let lSink = [], lRel = new Map();
+  let lSink = [], lRel = new Map(), lFeed = [];
   for (; it < 16; it++) {
     const srcs = baseS.concat(autos.filter(a => a.a !== "gnd" && gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
     const grounds = baseG.concat(autos.filter(a => a.a !== "src" && live.has(a.o.otherPin)).map(a => a.d), lSink);
     const prevL = live.size, prevG = gnd.size;
     gnd = spread(grounds, rel, "gnd");
-    live = spread(srcs.concat(PULLUPS.filter(p => !gnd.has(p))), rel, "live", gnd);     // a feed into a grounded net is a load or short: it stops there
-    const act = logic.filter(r => (!r.any_gnd.length || r.any_gnd.some(p => gnd.has(p))) && r.all_gnd.every(p => gnd.has(p)));
+    live = spread(srcs.concat(PULLUPS.filter(p => !gnd.has(p)), lFeed), rel, "live", gnd);     // a feed into a grounded net is a load or short: it stops there
+    const act = logic.filter(r => (!r.any_gnd.length || r.any_gnd.some(p => gnd.has(p))) && r.all_gnd.every(p => gnd.has(p))
+      && (r.all_live || []).every(p => live.has(p)) && (!r.when || INPUTS[r.when[0]] === r.when[1])
+      && (!r.states || r.states.includes(STATE)));
     lSink = act.flatMap(r => r.sink);
+    lFeed = act.flatMap(r => r.feed || []);
     lRel = new Map(); for (const r of act) for (const x of r.relays) lRel.set(x, r.label);
     let changed = false;
     for (const c of relays) {
@@ -476,7 +489,7 @@ function solve(ecuSrc, ecuGnd, manual) {
       const w = lRel.has(c.id) ? "body ECU: " + lRel.get(c.id) + " (assumed)" : "coil";
       if (!!rel[c.id] !== on || (on && why[c.id] !== w)) { if (!!rel[c.id] !== on) changed = true; rel[c.id] = on; why[c.id] = w; }
     }
-    if (!changed && live.size === prevL && gnd.size === prevG && lSink.every(p => gnd.has(p))) break;
+    if (!changed && live.size === prevL && gnd.size === prevG && lSink.every(p => gnd.has(p)) && lFeed.every(p => live.has(p))) break;
   }
   const liveEdges = new Set();
   G.edges.forEach((e, i) => { if (live.has(e.a) && live.has(e.b) && conducts(i)) liveEdges.add(i); });
