@@ -1182,8 +1182,16 @@ def extract_page(page, pno: int) -> dict:
             return False
         if _inside_any(p, [b["rect"] for b in boxes], pad=1.5) and M.lead_l < p[0] < M.lead_r and not _at_cut(p):
             return False          # lead disappearing into a component body (a body cut by the page edge continues)
+        A, B = segs[si].a, segs[si].b
+        L = max(_dist(A, B), 1e-6)
+        on_line = lambda q: abs((B[0] - A[0]) * (A[1] - q[1]) - (A[0] - q[0]) * (B[1] - A[1])) / L < 0.6
         for sj, s2 in enumerate(segs):
             if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP:
+                # the same stroke drawn twice (casing + colour, or a duplicate) ending here too: still an end
+                far = s2.b if _dist(p, s2.a) <= _dist(p, s2.b) else s2.a
+                if on_line(s2.a) and on_line(s2.b) and min(_dist(p, s2.a), _dist(p, s2.b)) <= SNAP \
+                        and _pt_seg_dist(far, A, B) < 0.6:
+                    continue          # it lies back along this stroke (a duplicate), not on past it (a continuation)
                 return False
         return True
 

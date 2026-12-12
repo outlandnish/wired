@@ -795,6 +795,17 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                       "cond": page_cond[pn], "variants": r.get("variants", {})}
                  for pn, r in pages.items()}
     # a resistor that isn't wired on both sides is a symbol we couldn't connect: drop it (after every edge pass)
+    # loads: a two-pin part that is a coil, valve, motor, heater... A meter on the ECU side of one reads battery
+    # voltage while the ECU isn't switching it on, so the simulation passes a feed through it (not ground)
+    LOAD = re.compile(r"valve|solenoid|injector|heater|motor|pump|ignition coil|horn|buzzer|actuator|"
+                      r"magnet clutch|clutch|lamp|light|bulb|speaker|igniter", re.I)
+    n_load = 0
+    for cid, c in comps.items():
+        if c.get("type") == "part" and not c.get("behavior") and len(c.get("pins", [])) == 2 \
+                and LOAD.search(c.get("name") or "") and not re.search(r"sensor|switch", c.get("name") or "", re.I):
+            c["load"] = True
+            n_load += 1
+    log(f"loads: {n_load} two-pin parts pass a feed through")
     # an internal contact pin (*c1...) no lead reached: drop it, and any switch that needs it
     deg = Counter(x for e in edges for x in (e["a"], e["b"]))
     for cid, c in comps.items():

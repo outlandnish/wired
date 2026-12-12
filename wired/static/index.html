@@ -308,7 +308,9 @@ function deviceLinks(cid, pin, rel) {
   const c = G.components[cid]; if (!c) return [];
   const ep = pin.slice(pin.lastIndexOf("-") + 1), full = p => `${cid}-${p}`;
   if (c.type === "fuse") return c.pins.filter(p => p !== pin);
-  const b = c.behavior; if (!b) return [];
+  const b = c.behavior;
+  // a load (valve, injector, motor...): a feed shows through it, ground doesn't flow back
+  if (!b) return c.load && SPREAD === "live" ? c.pins.filter(p => p !== pin) : [];
   if (b.kind === "diode") return SPREAD === "live" && ep === "A" ? [full("K")] : [];
   // a load (resistor, lamp) passes a feed but ground doesn't flow back through it: a tail lamp's LED resistor
   // between its feed and ground must not ground the whole tail feed
@@ -316,6 +318,8 @@ function deviceLinks(cid, pin, rel) {
   const out = [];
   const pairs = closed => { for (const [a, z] of closed) { if (a === ep) out.push(full(z)); if (z === ep) out.push(full(a)); } };
   if (b.kind === "relay") {
+    // the coil passes a feed through to the ECU side (a meter reads battery voltage there until it switches)
+    if (SPREAD === "live" && (b.coil || []).includes(ep)) b.coil.filter(p => p !== ep).forEach(p => out.push(full(p)));
     for (const sw of b.switches) {
       const on = !!rel[cid], cont = on ? sw.no : sw.nc;
       if (sw.common === ep) cont.forEach(p => out.push(full(p)));
@@ -443,7 +447,9 @@ function ecuOutputs() {
   for (const c of Object.values(G.components)) {
     const b = c.behavior; if (c.type !== "relay" || !b || b.kind !== "relay" || (b.coil || []).length !== 2) continue;
     for (const [p, ds] of Object.entries(b.coil_drivers || {})) {
-      if (ds.length > 4) continue;                                  // shared supply / ground net, not a control line
+      // a shared supply / ground net, not a control line (other relays' coils on the same line don't count:
+      // the ECU drives ACC1 and ACC2 together)
+      if (ds.filter(d => !d.startsWith("RELAY:")).length > 4) continue;
       for (const d of ds) {
         const dn = G.nodes[d] || {}, dc = G.components[dn.connector] || {};
         if (dn.kind !== "pin" || !["part", "junction"].includes(dc.type) || !dn.func || dc.behavior) continue;  // named ECU pin

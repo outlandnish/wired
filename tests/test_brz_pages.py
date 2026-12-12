@@ -562,3 +562,28 @@ def test_mirrored_relay_leads_stay_apart():
         w, r = links(p)
         ids = {t["id"] for t in r["terminals"] if t["connector"] == "RELAY:FR FOG"}
         assert ids and all(f"-*p{p}" in i for i in ids if "-*" in i)
+
+
+def test_simulation_and_service_manual_checks(tmp_path):
+    from wired.build import build
+    from wired.sim import Sim
+    from wired.validate import value_class, state_of, expectations
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
+    # push start: the certification ECU's ACC / IG1 outputs pull in their relays (ACC1 + ACC2 share a line)
+    acc = Sim(g, state="ACC", options=car).run()
+    on = Sim(g, state="ON", options=car).run()
+    assert acc.rel.get("RELAY:ACC1") and acc.rel.get("RELAY:ACC2") and not acc.rel.get("RELAY:IG2")
+    assert all(on.rel.get(r) for r in ("RELAY:IG1 NO.1", "RELAY:IG2", "RELAY:EFI MAIN1", "RELAY:ETCS"))
+    # the ECM's grounds reach ground point C1 through AC1; a coil passes a feed to the ECU side
+    assert "A36-4" in on.gnd and "A36-3" in on.gnd
+    # VSC and steering sensor powered in ON (the mirrored FR FOG relay / LED resistor regressions)
+    assert {"A5-1", "A5-28", "D56-4"} <= on.live
+    # reading the manual's test rows
+    assert value_class("11 to 14V") == "high" and value_class("1 V or less") == "low"
+    assert value_class("1 Ωor less") == "ground" and value_class("Pulse generation") is None
+    assert value_class("10 to 13V 1 V or less") is None
+    assert state_of("Engine switch on (ACC)") == "ACC" and state_of("IG ON") == "ON"
+    assert state_of("With IG ON, the accelerator pedal is fully open.") is None
+    assert expectations("IG OFF →ON", "1 V or less →10 to 14 V") == [("OFF", "low"), ("ON", "high")]
+    assert expectations("Map light ASSY OFF →ON", "Less than 1 V →11 to 14 V") == [(None, None)]

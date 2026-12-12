@@ -7,6 +7,7 @@
   wired debug  manual.pdf 302 [png]         render a page with the extraction overlaid
   wired audit  out/graph.json               cross-page consistency checks (pin colour conflicts, joints, ...)
   wired coverage manual.pdf [--graph G]     is everything drawn in the graph? (strokes, pins, loose ends)
+  wired validate [out/graph.json]           check the model against the service manual's terminal test values
   wired servicemanual sm.pdf [-o out.json]  one service manual's ECU terminal tables + abbreviations
   wired diff old.json new.json              pins that gained / lost connections between two builds
 """
@@ -33,6 +34,8 @@ def main(argv=None):
     df = sub.add_parser("diff"); df.add_argument("old"); df.add_argument("new"); df.add_argument("-n", type=int, default=20)
     cv = sub.add_parser("coverage"); cv.add_argument("pdf"); cv.add_argument("--graph", default="out/graph.json")
     cv.add_argument("-p", "--pages", default=""); cv.add_argument("-n", type=int, default=20)
+    va = sub.add_parser("validate"); va.add_argument("graph", nargs="?", default="out/graph.json"); va.add_argument("-n", type=int, default=40)
+    va.add_argument("--option", action="append", default=[], help='vehicle option, e.g. "Automatic transmission (A/T)=no"')
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
     d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")
     a = ap.parse_args(argv)
@@ -53,6 +56,9 @@ def main(argv=None):
     elif a.cmd == "audit":
         from .audit import audit
         audit(a.graph, a.n)
+    elif a.cmd == "validate":
+        from .validate import main as va_main
+        va_main(a.graph, a.n, a.option)
     elif a.cmd == "servicemanual":
         from .servicemanual import main as sm_main
         sm_main(a.pdf, a.out)
