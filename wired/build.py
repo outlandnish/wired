@@ -466,9 +466,10 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     # battery-live points for the power simulation: the fusible link block, fuses fed straight from the
     # fusible links / battery, and the supply side of relay contacts fed from them
     sources = set()
+    grounded = {x for e in edges for x, y in ((e["a"], e["b"]), (e["b"], e["a"])) if nodes.get(y, {}).get("kind") == "ground"}
     for cid, c in comps.items():
         if re.search(r"fusible link block", c.get("name", ""), re.I) or cid == "Battery":
-            sources.update(c["pins"])
+            sources.update(p for p in c["pins"] if p not in grounded)      # not the battery's - terminal
     top = {"Battery", "140A ALT", "80A MAIN"}
     children = defaultdict(set)
     for f in feeds:
@@ -775,6 +776,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         if conn in comps:
             comps[conn].setdefault("behavior", {"kind": "switch", "coil": [], "switches": [], "ganged": False})
             comps[conn]["behavior"]["tables"] = tbs
+    unify_relay_leads(comps, nodes, edges, pages, alias, log)
     log(f"behaviour: {sum(1 for c in comps.values() if c.get('behavior', {}).get('kind') == 'relay')} relays "
         f"(coil + contacts), {sum(1 for c in comps.values() if c.get('behavior', {}).get('kind') == 'selector')} "
         f"selector switches, {sum(1 for c in comps.values() if c.get('behavior', {}).get('tables'))} switches "
@@ -920,6 +922,92 @@ BUS_KINDS = [   # signal (pin function) patterns -> bus kind
     ("Transponder", r"^TXCT$"),
     ("Diagnostic", r"^(TC|SIL|TS)$"),
 ]
+
+
+def unify_relay_leads(comps, nodes, edges, pages, alias, log=print):
+    """A relay inside the junction block is drawn without pin numbers, on several pages, so each page names its
+    own leads (*p57L2, *p176T2...) and only one page's reading carries the coil and contacts. Each page's
+    reading says which of its leads is the common, the normally-open / closed contact and the coil ends: those
+    become the same pins as on the page the behaviour came from. Coil ends are paired by what they're wired to."""
+    adj = defaultdict(set)
+    for e in edges:
+        if e["kind"] in ("wire", "jb", "internal"):
+            adj[e["a"]].add(e["b"])
+            adj[e["b"]].add(e["a"])
+
+    def anchors(pid, rid):
+        seen, st, out = {pid}, [pid], set()
+        while st:
+            x = st.pop()
+            for y in adj[x]:
+                if y in seen or y.startswith(rid + "-"):
+                    continue
+                seen.add(y)
+                n = nodes.get(y, {})
+                if n.get("kind") == "pin" and (comps.get(n.get("connector"), {}).get("type") in ("part", "fuse", "relay")):
+                    out.add(y)
+                elif n.get("kind") == "ground":
+                    out.add("GND")
+                else:
+                    st.append(y)
+        return out
+    rename = {}
+    n_rel = 0
+    for rid, c in comps.items():
+        b = c.get("behavior") or {}
+        if c.get("type") != "relay" or b.get("kind") != "relay" or not any("-*p" in p for p in c["pins"]):
+            continue
+        base = b.get("page")
+        sw0 = b.get("switches") or []
+        coil0 = b.get("coil") or []
+        for pn, r in pages.items():
+            if pn == base:
+                continue
+            bp = next((v for k, v in r.get("behaviors", {}).items() if alias.get(k, k) == rid), None)
+            if not bp or bp.get("kind") != "relay" or len(bp.get("switches") or []) != len(sw0):
+                continue
+            m = {}
+            for s0, s1 in zip(sw0, bp["switches"]):
+                if len(s0.get("no", [])) != len(s1.get("no", [])) or len(s0.get("nc", [])) != len(s1.get("nc", [])):
+                    m = None
+                    break
+                m[s1["common"]] = s0["common"]
+                m.update(zip(s1.get("no", []), s0.get("no", [])))
+                m.update(zip(s1.get("nc", []), s0.get("nc", [])))
+            if m is None:
+                continue
+            c1 = bp.get("coil") or []
+            if len(c1) == 2 and len(coil0) == 2:
+                A = [anchors(f"{rid}-{x}", rid) for x in coil0]
+                B = [anchors(f"{rid}-{x}", rid) for x in c1]
+                same = len(A[0] & B[0]) + len(A[1] & B[1])
+                swap = len(A[0] & B[1]) + len(A[1] & B[0])
+                if same != swap:
+                    m.update(zip(c1, coil0) if same > swap else zip(c1, coil0[::-1]))
+            for x, y in m.items():
+                if x != y and f"{rid}-{x}" in nodes and f"{rid}-{y}" in nodes:
+                    rename[f"{rid}-{x}"] = f"{rid}-{y}"
+            n_rel += 1
+    comps.setdefault("_joined_leads", {"id": "_joined_leads", "type": "meta", "pins": [], "pages": [],
+                                       "name": "Relay leads joined across drawings", "map": {}})["map"].update(rename)
+    if not rename:
+        return
+    for old, new in rename.items():
+        o = nodes.pop(old)
+        kn = nodes[new]
+        kn["at"] = (kn.get("at") or []) + [a for a in o.get("at") or [] if a not in (kn.get("at") or [])]
+        cid = old.rsplit("-", 1)[0]
+        comps[cid]["pins"] = [p for p in comps[cid]["pins"] if p != old]
+    seen, out = set(), []
+    for e in edges:
+        e["a"], e["b"] = rename.get(e["a"], e["a"]), rename.get(e["b"], e["b"])
+        k = (e["a"], e["b"], e["kind"], e.get("color"), e.get("page"))
+        if e["a"] == e["b"] or k in seen:
+            continue
+        seen.add(k)
+        out.append(e)
+    edges[:] = out
+    log(f"junction-block relays: {len(rename)} leads on {n_rel} other drawings joined to the pins of the reading")
 
 
 ELEMENT = ("RES:", "DIODE:", "LAMP:")

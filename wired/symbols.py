@@ -253,6 +253,52 @@ def find_resistors(page, segs=None):
     return out
 
 
+def find_link_fuses(page):
+    """Fuses drawn inside another body (the fusible link block's 140A ALT / 80A MAIN): a short thick wave on a
+    lead, with small contact circles at its ends. Returned with the two points where its leads end."""
+    g = geometry(page)
+    cs = [c for c in g.curves if 1.2 <= c[1] < 2.2]
+    uf = _UF()
+    for i, a in enumerate(cs):
+        uf.f(i)
+        for j in range(i):
+            b = cs[j]
+            # the two halves of the S are drawn apart (a gap where the lead's thin line shows through)
+            if min(_dist(a[0][0], b[0][0]), _dist(a[0][0], b[0][3]), _dist(a[0][3], b[0][0]), _dist(a[0][3], b[0][3])) < 8:
+                uf.u(i, j)
+    groups = {}
+    for i in range(len(cs)):
+        groups.setdefault(uf.f(i), []).append(cs[i])
+    leads = [s for s in g.strokes if s.kind == "l" and s.width < 1.2]
+    out = []
+    for gp in groups.values():
+        pts = [q for c in gp for q in (c[0][0], c[0][3])]
+        xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        vertical = h > w
+        along, across = (h, w) if vertical else (w, h)
+        if not (len(gp) >= 4 and 10 <= along <= 30 and across <= 5):
+            continue
+        cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        lo, hi = (min(ys), max(ys)) if vertical else (min(xs), max(xs))
+        ends = []
+        for target in (lo, hi):
+            best = None
+            for s in leads:
+                for q in (s.a, s.b):
+                    ax, cr = (q[1], q[0]) if vertical else (q[0], q[1])
+                    if abs(cr - (cx if vertical else cy)) < 1 and abs(ax - target) <= 6.5 \
+                            and (ax <= target if target == lo else ax >= target):
+                        if best is None or abs(ax - target) < best[0]:
+                            best = (abs(ax - target), q)
+            if best:
+                ends.append(best[1])
+        if len(ends) == 2:
+            out.append({"c": (cx, cy), "ends": ends, "vertical": vertical,
+                        "box": (min(xs), min(ys), max(xs), max(ys))})
+    return out
+
+
 def find_lamps(page):
     """Bulbs: a round outline 6-22 pt across with a filament inside, and two leads ending on the outline."""
     g = geometry(page)

@@ -682,3 +682,25 @@ def test_body_ecu_rules(tmp_path):
     assert "E2-1" in door.gnd and "E2-2" in door.live and "E2-1" not in off.gnd
     # simulating power modes only (no ECU decisions) leaves them out
     assert not Sim(g, state="OFF", options=car, inputs={"lights": "Head"}, ecu=False).run().rel.get("RELAY:H-LP")
+
+
+def test_wiring_gaps_closed(tmp_path):
+    from wired.build import build
+    from wired.sim import Sim
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    C, E = g["components"], g["edges"]
+    nb = lambda p: {e["b"] if e["a"] == p else e["a"] for e in E if p in (e["a"], e["b"])}
+    # the fusible links inside the link block: battery + -> 140A ALT -> A75-1, -> 80A MAIN -> A76-1
+    assert C["FUSE:ALT"]["type"] == "fuse" and C["FUSE:MAIN"]["type"] == "fuse"
+    assert "A75-1" in nb("FUSE:ALT-1") and "A76-1" in nb("FUSE:MAIN-1")
+    assert {"FUSE:ALT-2", "FUSE:MAIN-2"} & nb("Battery-*T1") or any(
+        "Battery-*T1" in nb(x) for x in nb("FUSE:ALT-2"))
+    assert g["sources"] and "Battery-*B1" not in g["sources"]            # not the - terminal
+    # a junction-block relay drawn on several pages: one set of pins (the TAIL relay's coil reaches the body
+    # ECU through its p176 drawing; the IG1 relays' p71 drawing feeds the same contacts)
+    joined = C["_joined_leads"]["map"]
+    assert joined["RELAY:TAIL-*p176T2"] == "RELAY:TAIL-*p57L2" and "RELAY:TAIL-*p176T2" not in g["nodes"]
+    assert joined["RELAY:IG1 NO.1-*p71R1"] == "RELAY:IG1 NO.1-*p57R1"
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
+    on = Sim(g, state="ON", options=car).run()
+    assert all(on.rel.get(r) for r in ("RELAY:IG1 NO.1", "RELAY:IG2", "RELAY:EFI MAIN1"))

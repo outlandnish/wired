@@ -1023,6 +1023,32 @@ def extract_page(page, pno: int) -> dict:
             terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
                                       {"ctype": "part", "radius": 2.5, "name": nm, "resistor": True, "sub": sub,
                                        "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
+    # fuses drawn inside another body (the fusible link block's 140A ALT and 80A MAIN between the battery lead
+    # and its terminals): a fuse of their own, named by the rating label beside them
+    from .symbols import find_link_fuses
+    tblocks = [(ln["bbox"], norm_dash("".join(sp["text"] for sp in ln["spans"])).strip())
+               for b in page.get_text("dict")["blocks"] for ln in b.get("lines", [])]
+    for lf in find_link_fuses(page):
+        host = next((b for b in boxes if _inside_any(lf["c"], [b["rect"]], pad=0)), None)
+        if not host or (host.get("connector") or "").startswith("FUSE:"):
+            continue
+        lab = None
+        for bb, t in tblocks:
+            m = re.match(r"^(\d+(?:\.\s?\d+)?A)\s+(\S.*)$", t)
+            if m and _dist(((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2), lf["c"]) < 22:
+                lab = (re.sub(r"\s", "", m.group(1)), m.group(2).strip())
+                break
+        if not lab:
+            continue
+        hx0, hy0, hx1, hy1 = host["rect"]
+        edge = lambda q: min(q[0] - hx0, hx1 - q[0], q[1] - hy0, hy1 - q[1])
+        # pin 1 toward the body's edge (its terminal), 2 inward
+        e1, e2 = sorted(lf["ends"], key=edge)
+        conn = f"FUSE:{lab[1]}"
+        for pin, pt in (("1", e1), ("2", e2)):
+            terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
+                                      {"ctype": "fuse", "radius": 2.5, "name": f"{lab[0]} {lab[1]}", "link": True,
+                                       "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
     # bulbs drawn inside a switch (the map light's bulb between +B and its slide switch): a load, conducting
     # like a resistor, so the switch's pivot behind it is wired. Bulbs that are a device of their own are not.
     from .symbols import find_lamps

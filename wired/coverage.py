@@ -21,6 +21,10 @@ import pymupdf as fitz
 from .extract import extract_page, read_geometry
 
 
+def _d(a, b):
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+
+
 def _pt_seg(p, a, b):
     dx, dy = b[0] - a[0], b[1] - a[1]
     L = dx * dx + dy * dy
@@ -106,6 +110,33 @@ def graph_gaps(graph_path):
     }
 
 
+def _stub_to_nowhere(doc, g, pid):
+    """A pin whose lead out of its body is a short stub ending free, on every page it's drawn on."""
+    from .extract import geometry
+    node = g["nodes"][pid]
+    if not node.get("at"):
+        return False
+    comp = g["components"].get(node.get("connector"), {})
+    for pno, x, y in node["at"]:
+        # the body is toward the part's other pins on this page; the lead out goes the other way
+        others = [(a[1], a[2]) for p in comp.get("pins", []) if p != pid for a in g["nodes"][p].get("at", []) if a[0] == pno]
+        st = [s for s in geometry(doc[pno - 1]).strokes if s.kind == "l" and s.width < 1.5]
+        ok = False
+        for s in st:
+            if min(_d(s.a, (x, y)), _d(s.b, (x, y))) >= 9:
+                continue
+            far = s.b if _d(s.a, (x, y)) < _d(s.b, (x, y)) else s.a
+            # the lead out of the body (not the one inside it to the symbol) stops short, touching nothing
+            near = s.a if far is s.b else s.b
+            outward = all(_d(far, o) > _d(near, o) for o in others) if others else _d(far, (x, y)) > 15
+            if outward and _d(s.a, s.b) <= 40 and \
+                    not any(t is not s and min(_d(t.a, far), _d(t.b, far)) < 1.5 for t in st):
+                ok = True
+        if not ok:
+            return False
+    return True
+
+
 def coverage(pdf, graph_path=None, pages=None, limit=20, log=print):
     from .build import systems_by_page
     doc = fitz.open(pdf)
@@ -127,6 +158,13 @@ def coverage(pdf, graph_path=None, pages=None, limit=20, log=print):
         log(f"  p{r['page']}: {len(r['uncovered'])} strokes, pins {r['lonely_pins'][:8]}"
             f"{' …' if len(r['lonely_pins']) > 8 else ''}{', loose ' + str(r['loose']) if r['loose'] else ''}")
     gaps = graph_gaps(graph_path) if graph_path else {}
+    if gaps.get("pins_without_wire"):
+        # a fuse output drawn as a short stub to nowhere (the D-OP spare, the headlamp washer this car doesn't
+        # have) is the diagram's own: listed apart from pins the reading missed
+        g = json.load(open(graph_path))
+        spare = [k for k in gaps["pins_without_wire"] if _stub_to_nowhere(doc, g, k)]
+        gaps["pins_without_wire"] = [k for k in gaps["pins_without_wire"] if k not in spare]
+        gaps["outputs drawn to nowhere (spare / not fitted)"] = spare
     for k, v in gaps.items():
         log(f"## {k.replace('_', ' ')}: {len(v)}")
         if v:
