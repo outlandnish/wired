@@ -136,6 +136,9 @@
   .face text { font: 9px var(--mono); fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   svg .endring { fill: none; stroke: var(--accent); stroke-width: 1.6; }
   tr.dim td { opacity: .55; }
+  .tree { padding: 2px 0 6px 10px; }
+  .tree details.dev > summary { font-size: 13px; padding: 3px 0; }
+  .tree .item.conn { padding-left: 18px; }
   .sup { font: 10px var(--mono); padding: 0 4px; border-radius: 3px; margin-left: 4px; white-space: nowrap; }
   .sup.batt { background: #ffe3e3; color: #c92a2a; } .sup.acc { background: #fff3bf; color: #946c00; }
   .sup.ig { background: #d3f9d8; color: #2b8a3e; } .sup.st { background: #e5dbff; color: #5f3dc4; }
@@ -240,6 +243,7 @@ function throughPins(cid, entry) {
   const ep = pinOf(entry), full = p => `${cid}-${p}`;
   if (!b) return c.pins.filter(p => p !== entry).map(p => ({ pin: p, note: "", active: true }));
   if (b.kind === "diode") return c.pins.filter(p => p !== entry).map(p => ({ pin: p, note: ep === "A" ? "diode →" : "diode ←", active: true }));
+  if (b.kind === "resistor") return c.pins.filter(p => p !== entry).map(p => ({ pin: p, note: "resistor", active: true }));
   const out = [];
   if (b.kind === "relay") {
     const en = energised(cid);
@@ -296,6 +300,7 @@ function deviceLinks(cid, pin, rel) {
   if (c.type === "fuse") return c.pins.filter(p => p !== pin);
   const b = c.behavior; if (!b) return [];
   if (b.kind === "diode") return SPREAD === "live" && ep === "A" ? [full("K")] : [];
+  if (b.kind === "resistor") return c.pins.filter(p => p !== pin);
   const out = [];
   const pairs = closed => { for (const [a, z] of closed) { if (a === ep) out.push(full(z)); if (z === ep) out.push(full(a)); } };
   if (b.kind === "relay") {
@@ -1209,17 +1214,40 @@ function selectDevice(name) {
   else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
 }
 
+/* parts drawn on a set of pages: devices (name -> its connectors on those pages) and fuses / relays */
+function partsOnPages(ps) {
+  const on = new Set(ps), devs = {}, fr = [];
+  for (const c of Object.values(G.components)) {
+    if (!c.pages || !c.pages.some(p => on.has(p)) || c.id.startsWith("DIODE:")) continue;
+    if (c.type === "part" || c.type === "junction") (devs[c.name || c.id] ||= []).push(c.id);
+    else if (c.type === "fuse" || c.type === "relay") fr.push(c.id);
+  }
+  return { devs, fr };
+}
 function renderSystems() {
   const bySys = {};
   for (const p of pages) (bySys[G.pages[p].system || "Other"] ||= []).push(p);
   let h = tabsHTML();
   for (const [s, ps] of Object.entries(bySys).sort()) {
-    h += `<details><summary>${esc(s)} <span class="sub">(${ps.length})</span></summary><div class="pages">
-      ${ps.map(p => `<span class="pg" data-p="${p}">${p}</span>`).join("")}</div></details>`;
+    const { devs, fr } = partsOnPages(ps);
+    const names = Object.keys(devs).sort((a, b) => a.localeCompare(b));
+    h += `<details class="sys"><summary>${esc(s)} <span class="sub">(${ps.length})</span></summary><div class="pages">
+      ${ps.map(p => `<span class="pg" data-p="${p}">${p}</span>`).join("")}</div>
+      <div class="tree">${names.map(n => {
+        const codes = devs[n].sort(byNum);
+        return `<details class="dev"><summary><span class="link" data-dev="${esc(n)}">${esc(n)}</span>
+          <span class="sub">${codes.length > 1 ? codes.length + " connectors" : esc(codes[0])}</span></summary>${
+          codes.map(id => `<div class="item conn" data-comp="${esc(id)}"><span class="code">${esc(id)}</span><span class="sub">${
+            G.components[id].pins.length} pins</span></div>`).join("")}</details>`;
+      }).join("")}${fr.length ? `<details class="dev"><summary>Fuses &amp; relays <span class="sub">${fr.length}</span></summary>${
+        fr.sort(byNum).map(id => `<div class="item conn" data-comp="${esc(id)}"><span class="code">${esc(id.replace(/^(FUSE|RELAY):/, ""))}</span><span class="sub">${
+          G.components[id].type}</span></div>`).join("")}</details>` : ""}</div></details>`;
   }
   $("#left").innerHTML = h;
   bindTabs();
   $("#left").querySelectorAll(".pg").forEach(b => b.onclick = () => showPage(+b.dataset.p));
+  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); selectDevice(e.dataset.dev); });
+  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
 }
 function search(q) {
   q = q.trim().toLowerCase();

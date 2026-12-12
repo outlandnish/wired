@@ -286,3 +286,18 @@ def test_dot_on_crossing_joins(tmp_path):
             if x not in seen:
                 seen.add(x); q.append(x)
     assert {"FUSE:F/PMP-1", "FUSE:EFI(+B)-1", "A76-1"} <= seen
+
+
+def test_resistors(tmp_path):
+    # p109: each knock sensor has a resistor across its leads. (The cruise control switch's resistor ladder
+    # only meets the switch's own contacts, which aren't modelled yet, so it is dropped rather than half-wired.)
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    C = g["components"]
+    knock = [k for k in C if k.startswith("RES:p109") and "Knock Control Sensor" in C[k]["name"]]
+    assert len(knock) == 2 and all(C[k]["behavior"]["kind"] == "resistor" for k in knock)
+    assert len([k for k in C if k.startswith("RES:")]) >= 70
+    deg = {}
+    for e in g["edges"]:
+        deg[e["a"]] = deg.get(e["a"], 0) + 1; deg[e["b"]] = deg.get(e["b"], 0) + 1
+    assert all(deg.get(p) for k in C if k.startswith("RES:") for p in C[k]["pins"])   # none left half-wired

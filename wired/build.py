@@ -504,7 +504,14 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     # diodes / LEDs: one-way two-pin parts (anode A -> cathode K)
     n_d = 0
     dnames = {t["connector"]: t["extra"].get("name", "") for r in pages.values() for t in r["terminals"]
-              if t["connector"].startswith("DIODE:")}
+              if t["connector"].startswith(("DIODE:", "RES:"))}
+    n_r = 0
+    for cid, c in comps.items():
+        if cid.startswith("RES:"):     # resistors conduct both ways (no values in the EWD)
+            c["behavior"] = {"kind": "resistor", "switches": []}
+            c["name"] = clean_name(dnames.get(cid) or "Resistor")
+            n_r += 1
+    log(f"resistors: {n_r}")
     for cid, c in comps.items():
         if cid.startswith("DIODE:"):
             c["name"] = clean_name(dnames.get(cid) or "Diode")
@@ -720,6 +727,20 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     page_info = {pn: {"title": r["title"], "system": sysmap.get(pn, ""), "warnings": r["warnings"],
                       "cond": page_cond[pn], "variants": r.get("variants", {})}
                  for pn, r in pages.items()}
+    # a resistor that isn't wired on both sides is a symbol we couldn't connect: drop it (after every edge pass)
+    while True:          # repeat: dropping one resistor can strand its neighbour in a ladder
+        deg = Counter(x for e in edges for x in (e["a"], e["b"]))
+        bad = [k for k in comps if k.startswith("RES:") and not all(deg[p] for p in comps[k]["pins"])]
+        if not bad:
+            break
+        for cid in bad:
+            for p in comps[cid]["pins"]:
+                nodes.pop(p, None)
+            edges[:] = [e for e in edges if e["a"] not in comps[cid]["pins"] and e["b"] not in comps[cid]["pins"]]
+            del comps[cid]
+    for c in comps.values():
+        if c.get("device"):
+            c["device"] = [d for d in c["device"] if d in comps]
     graph = {
         "source": os.path.basename(pdf_path),
         "built": time.strftime("%Y-%m-%d %H:%M"),

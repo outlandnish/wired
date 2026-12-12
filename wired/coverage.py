@@ -43,7 +43,7 @@ def page_coverage(page, pno, power_page=False):
         wired[w["a"]] += 1
         wired[w["b"]] += 1
     for t in r["terminals"]:
-        if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith("DIODE:"):
+        if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith(("DIODE:", "RES:")):
             if power_page and t["connector"].startswith(("FUSE:", "RELAY:")):
                 continue      # Power Source pages: fuse / relay outputs end in a short lead on purpose
             out["lonely_pins"].append(t["id"])

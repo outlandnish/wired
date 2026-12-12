@@ -204,6 +204,8 @@ def read_texts(page) -> list[Text]:
     return out
 
 
+from .symbols import (_find_ovals, _find_diodes, _clip_out, _find_dots, _find_octagons,  # noqa: E402
+                      find_resistors)
 _geo_cache = {}
 
 
@@ -344,112 +346,6 @@ def _in_poly(p, poly):
 DBG_PT = tuple(map(float, os.environ["WIRED_DBG_PT"].split(","))) if os.environ.get("WIRED_DBG_PT") else None
 
 
-def _find_ovals(page):
-    """Small ovals drawn as quarter-arc curves (straight sides elsewhere); one path can hold many of them.
-    Arcs of one path within a few points of each other are one oval."""
-    out = []
-    by_path = {}
-    for bb, pi in geometry(page).arcs:
-        if bb[2] - bb[0] <= 9 and bb[3] - bb[1] <= 9:
-            by_path.setdefault(pi, []).append(bb)
-    for arcs in by_path.values():
-        groups = []
-        for r in arcs:
-            for gr in groups:
-                if r[0] <= gr[2] + 5 and r[2] >= gr[0] - 5 and r[1] <= gr[3] + 3 and r[3] >= gr[1] - 3:
-                    gr[:] = [min(gr[0], r[0]), min(gr[1], r[1]), max(gr[2], r[2]), max(gr[3], r[3]), gr[4] + 1]
-                    break
-            else:
-                groups.append([*r, 1])
-        for x0, y0, x1, y1, n in groups:
-            if n >= 3 and 6 <= x1 - x0 <= 20 and 5 <= y1 - y0 <= 12:
-                out.append((x0, y0, x1, y1))
-    return out
-
-
-def _find_diodes(page):
-    L = [(st.a, st.b) for st in geometry(page).strokes if st.kind == "l" and st.width <= 1.5]
-    dist = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1])
-    ends = {}
-    for i, (a, b) in enumerate(L):
-        if 6 <= dist(a, b) <= 14:
-            for q in (a, b):
-                ends.setdefault((round(q[0]), round(q[1])), []).append(i)
-    out, seen = [], set()
-    for i, (a, b) in enumerate(L):
-        if not 6 <= dist(a, b) <= 14:
-            continue
-        for j in ends.get((round(b[0]), round(b[1])), []):
-            if j == i:
-                continue
-            c = L[j][1] if dist(L[j][0], b) < 0.6 else L[j][0]
-            if dist(c, b) < 0.6 or dist(c, a) < 0.6:
-                continue
-            closed = any(k not in (i, j) and ((dist(L[k][0], c) < 0.6 and dist(L[k][1], a) < 0.6)
-                                              or (dist(L[k][1], c) < 0.6 and dist(L[k][0], a) < 0.6))
-                         for k in ends.get((round(c[0]), round(c[1])), []))
-            if not closed:
-                continue
-            key = tuple(sorted((round(p[0]), round(p[1])) for p in (a, b, c)))
-            if key in seen:
-                continue
-            seen.add(key)
-            pts = [a, b, c]
-            sides = [(dist(pts[k], pts[(k + 1) % 3]), k) for k in range(3)]
-            if min(x for x, _ in sides) < 5 or max(x for x, _ in sides) > 15:
-                continue
-            # the base is the side whose ends are not equidistant... for an isosceles symbol: the odd side
-            lens = sorted(sides)
-            base_k = lens[0][1] if abs(lens[1][0] - lens[2][0]) < abs(lens[0][0] - lens[1][0]) else lens[2][1]
-            b0, b1 = pts[base_k], pts[(base_k + 1) % 3]
-            tip = pts[(base_k + 2) % 3]
-            mid = ((b0[0] + b1[0]) / 2, (b0[1] + b1[1]) / 2)
-            ax = (tip[0] - mid[0], tip[1] - mid[1]); n = math.hypot(*ax) or 1; ax = (ax[0] / n, ax[1] / n)
-            xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
-            box = (min(xs) - 0.6, min(ys) - 0.6, max(xs) + 0.6, max(ys) + 0.6)
-            out.append({"box": box, "anode": (mid[0] - ax[0] * 1.6, mid[1] - ax[1] * 1.6),
-                        "cathode": (tip[0] + ax[0] * 1.6, tip[1] + ax[1] * 1.6),
-                        "c": ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)})
-    return out
-
-
-def _clip_out(a, b, r):
-    """parts of segment a-b outside rect r"""
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    t0, t1 = 0.0, 1.0
-    for p, q in ((-dx, a[0] - r[0]), (dx, r[2] - a[0]), (-dy, a[1] - r[1]), (dy, r[3] - a[1])):
-        if p == 0:
-            if q < 0:
-                return [(a, b)]
-            continue
-        t = q / p
-        if p < 0:
-            t0 = max(t0, t)
-        else:
-            t1 = min(t1, t)
-    if t0 >= t1:
-        return [(a, b)]
-    pt = lambda t: (a[0] + dx * t, a[1] + dy * t)
-    out = []
-    if t0 > 0:
-        out.append((a, pt(t0)))
-    if t1 < 1:
-        out.append((pt(t1), b))
-    return out
-
-
-def _find_dots(tiny):
-    """Junction dots are drawn as small spirals of sub-point strokes."""
-    buckets = {}
-    for x, y in tiny:
-        buckets.setdefault((round(x / 4), round(y / 4)), []).append((x, y))
-    dots = []
-    for pts in buckets.values():
-        if len(pts) >= 8:
-            dots.append((sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)))
-    return dots
-
-
 def _segs_cross(p1, p2, q1, q2):
     """Proper crossing of two segments (not just touching at ends)."""
     def orient(a, b, c):
@@ -515,37 +411,6 @@ def _on_box_edge(s, r, tol=1.2):
 
 def _seg_in_rect(s, r, pad=0.8):
     return all(r[0] - pad <= p[0] <= r[2] + pad and r[1] - pad <= p[1] <= r[3] + pad for p in (s.a, s.b))
-
-
-def _find_octagons(short):
-    """Splice octagons are closed loops of 8 short strokes."""
-    uniq = {}
-    for a, b in short:
-        k = tuple(sorted([(round(a[0] * 2) / 2, round(a[1] * 2) / 2), (round(b[0] * 2) / 2, round(b[1] * 2) / 2)]))
-        uniq[k] = (a, b)
-    short = list(uniq.values())
-    uf = UF()
-    for i, (a, b) in enumerate(short):
-        uf.f(i)
-        for j in range(i):
-            c, d = short[j]
-            if min(_dist(a, c), _dist(a, d), _dist(b, c), _dist(b, d)) < 0.6:
-                uf.u(i, j)
-    comps = {}
-    for i in range(len(short)):
-        comps.setdefault(uf.f(i), []).append(i)
-    out = []
-    for ids in comps.values():
-        if len(ids) != 8:
-            continue
-        xs = [p[0] for i in ids for p in short[i]]
-        ys = [p[1] for i in ids for p in short[i]]
-        r = (min(xs), min(ys), max(xs), max(ys))
-        wd, ht = r[2] - r[0], r[3] - r[1]
-        diag = sum(1 for i in ids if abs(short[i][0][0] - short[i][1][0]) > 0.3 and abs(short[i][0][1] - short[i][1][1]) > 0.3)
-        if 9 < wd < 26 and abs(wd - ht) < 3 and diag == 4:
-            out.append(r)
-    return out
 
 
 def parse_bold_codes(t: str):
@@ -850,6 +715,18 @@ def extract_page(page, pno: int) -> dict:
     for k, r in enumerate(octagons):
         terminals.append(Terminal(f"p{pno}:S{k}", "splice", ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2),
                                   extra={"rect": r}))
+    # resistors: a two-pin part per zigzag whose both ends meet a lead (pins 1, 2)
+    lead_ends = [q for sg in segs for q in (sg.a, sg.b)]
+    for k, rz in enumerate(find_resistors(page)):
+        if not all(any(_dist(e, q) <= 2.5 for q in lead_ends) for e in rz["ends"]):
+            continue
+        host = next((b for b in boxes if _inside_any(rz["c"], [b["rect"]], pad=0)), None)
+        conn = f"RES:p{pno}-{k + 1}"
+        nm = "Resistor" + (f" in {host['name'] or host['connector']}" if host and (host.get("name") or host.get("connector")) else "")
+        for pin, pt in zip(("1", "2"), sorted(rz["ends"])):
+            terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
+                                      {"ctype": "part", "radius": 2.5, "name": nm, "resistor": True,
+                                       "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
     # diodes: a two-pin part per symbol, A (anode) -> K (cathode)
     for k, dd in enumerate(diodes):
         host = next((b for b in boxes if _inside_any(dd["c"], [b["rect"]], pad=0)), None)
@@ -956,11 +833,12 @@ def extract_page(page, pno: int) -> dict:
         if "box" not in term.extra or term.extra.get("unnumbered"):   # pin in a circle / oval, or bare lead
             # in-line joints / J/B pins: the wire on the chevron side stops a little further out
             reach = 9.0 if term.extra.get("ctype") in ("joint", "jb") else 4.5
-            for si, s in enumerate(segs):
+            penalty = 10.0 if term.extra.get("resistor") else 0.0     # a resistor end never takes a lead
+            for si, s in enumerate(segs):                               # end another terminal wants
                 for e, p in enumerate((s.a, s.b)):
                     d = _rect_dist(p, lab)
                     if d <= reach:
-                        claim(si, e, ti, d)
+                        claim(si, e, ti, d + penalty)
             continue
         box = term.extra["box"]
         bb = (box[0] - 2.5, box[1] - 2.5, box[2] + 2.5, box[3] + 2.5)
@@ -1162,6 +1040,8 @@ def extract_page(page, pno: int) -> dict:
             terms |= seg_terms.get(si, set())
         real = {k for k in terms if terminals[k].kind in ("pin", "splice")}
         thick = max(segs[si].width for si in sids)
+        # resistor pins inside a device don't make its internal busbar a page continuation on their own
+        real_border = {k for k in real if not terminals[k].extra.get("resistor")}
         extra_terms = set()
         for si in sids:
             for e, p in enumerate((segs[si].a, segs[si].b)):
@@ -1169,7 +1049,7 @@ def extract_page(page, pno: int) -> dict:
                     continue
                 # harness wires leave the page past the edge margins; thin J/B busbar leads run right to the
                 # page border (a relay's supply lead continuing from the facing page)
-                if ((p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2) or (real and (p[0] <= 47 or p[0] >= 545)):
+                if ((p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2) or (real_border and (p[0] <= 47 or p[0] >= 545)):
                     side = "L" if p[0] < 300 else "R"
                     terminals.append(Terminal(f"p{pno}:{side}{round(p[1])}", "offpage", p,
                                               extra={"side": side, "y": round(p[1], 1),
