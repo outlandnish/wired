@@ -1522,6 +1522,7 @@ def extract_page(page, pno: int) -> dict:
                 if not w0.color and col:
                     w0.color = col
                 w0.tags += [t for t in gtags if t not in w0.tags]
+                w0.path += [q for q in path if q not in w0.path]     # its strokes are this wire's too
                 continue
             seen_pairs[key] = len(wires)
             wires.append(Wire(ids[0], ids[1], col, kind, path, gtags))

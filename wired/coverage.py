@@ -64,8 +64,13 @@ def page_coverage(page, pno, power_page=False):
     grids = [sh.bbox for sh in Geometry(page).shapes if sh.color is not None and sh.rect_like
              and sh.size[0] > 40 and sh.size[1] > 25]
     inside = lambda p, rs, pad=1: any(q[0] - pad <= p[0] <= q[2] + pad and q[1] - pad <= p[1] <= q[3] + pad for q in rs)
-    for t in read_texts(page):
+    texts_ = read_texts(page)
+    for t in texts_:
         if t.size >= 9 or t.bold:
+            continue
+        # the digit of a variant tag "(*1 *2)" is not a pin number
+        if any(u.text.rstrip().endswith(("*", "\u2217")) and abs(u.c[1] - t.c[1]) < 2 and -0.5 <= t.bbox[0] - u.bbox[2] < 3
+               for u in texts_):
             continue
         if RE_PIN.match(t.text) and t.dir == (1, 0):
             # used: a terminal with this pin number sits right beside it (its label, or the code circle next to it)
@@ -106,7 +111,8 @@ def coverage(pdf, graph_path=None, pages=None, limit=20, log=print):
     doc = fitz.open(pdf)
     sysmap, end = systems_by_page(doc)
     pages = pages or [p for p in range(50, end) if len(doc[p - 1].get_text()) >= 60
-                      and ": Parts Location" not in doc[p - 1].get_text()]
+                      and ": Parts Location" not in doc[p - 1].get_text()
+                      and ": Ground Points" not in doc[p - 1].get_text()]       # the pages the build reads
     rows = [page_coverage(doc[p - 1], p, "power source" in sysmap.get(p, "").lower()) for p in pages]
     tot = {k: sum(len(r[k]) for r in rows) for k in ("uncovered", "lonely_pins", "loose", "unused_pin_text", "unused_colour")}
     log(f"## pages: {len(rows)}; harness strokes in no wire: {tot['uncovered']}; "
