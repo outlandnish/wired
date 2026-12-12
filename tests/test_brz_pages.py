@@ -503,3 +503,22 @@ def test_colour_conflicts_and_decisions(tmp_path):
     apply_decisions(g, str(pdf), log=lambda *a: None)
     assert not any(q["pin"] in ("RELAY:IGS-5", "FUSE:AM2 NO.1-2") for q in g["conflicts"])
     assert not any(e["color"] == "W-B" for e in g["edges"] if "RELAY:IGS-5" in (e["a"], e["b"]))
+
+
+def test_switch_tables_turned_headerless_body():
+    def positions(p, conn):
+        w, r = links(p)
+        return {pos["name"]: sorted(map(sorted, pos["closed"])) for t in r["behaviors"][conn]["tables"]
+                for pos in t["positions"]}
+    # wiper switch: a table drawn turned (positions across, terminals down)
+    wip = positions(288, "D58")       # +S 1, +B 2, +1 3, +2 4
+    assert wip["Low"] == [["2", "3"]] and wip["High"] == [["2", "4"]] and wip["Off"] == [["1", "3"]]
+    assert positions(288, "D57")["On"] == [["2", "3"]]                 # washer: EW-WF
+    # seat heater: no names over the columns (each column's lead followed to its pin); a line through the
+    # lamp's columns doesn't join the terminals either side (no IG-to-ground short)
+    for conn in ("D32", "D33"):
+        sh = positions(300, conn)     # IG 2, SW 1, E 3, RV 4
+        assert sh["High"] == [["1", "2"], ["3", "4"]] and sh["Low"] == [["2", "4"]] and sh["Off"] == []
+    # Park/Neutral switch: the body is the table; closed in P and N, open otherwise
+    pn = positions(63, "L2")
+    assert pn["P"] == pn["N"] == [["4", "5"]] and pn["other"] == []

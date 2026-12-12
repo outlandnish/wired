@@ -819,7 +819,10 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                 for x in short:
                     b.get("coil_drivers", {}).pop(x, None)
             if not kept and b.get("kind") in ("switch", "selector", "relay"):
-                del c["behavior"]          # a relay or switch with no usable contact models nothing
+                if b.get("tables"):        # its position table still models it (the wiper switch)
+                    b["kind"] = "switch"
+                else:
+                    del c["behavior"]      # a relay or switch with no usable contact models nothing
     for cid in [cid for cid, c in comps.items() if re.search(r" in .", cid) and not c.get("pins")]:
         del comps[cid]                               # a block left with no wired lead
     while True:          # repeat: dropping one resistor can strand its neighbour in a ladder

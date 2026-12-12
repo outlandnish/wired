@@ -1685,7 +1685,7 @@ def extract_page(page, pno: int) -> dict:
 
     # pin function labels (CANH, PSW, ACP ...) printed inside the body next to each pin
     func_cands = [t for j, t in enumerate(small) if not t.bold and j not in consumed and t.dir == (1, 0)
-                  and re.fullmatch(r"[A-Z][A-Z0-9+\-\u2013/()*#]{0,9}", t.text)
+                  and re.fullmatch(r"(?:[A-Z]|\+[A-Z0-9])[A-Z0-9+\-\u2013/()*#]{0,9}", t.text)   # "+B", "+S", "+1" too
                   and not RE_PIN.match(t.text) and not RE_JB.match(t.text)]
     bodies = [b["rect"] for b in boxes]
     taken = {}
@@ -1696,7 +1696,7 @@ def extract_page(page, pno: int) -> dict:
         body = min(bodies, key=lambda r: _rect_dist((ax, ay), r), default=None)
         if body is None or _rect_dist((ax, ay), body) > 12:
             continue
-        best, bd = None, 15.0
+        best, bd = None, 16.5          # labels beside a side pin sit up to ~15-16 pt off (WF, EW on the wiper switch)
         for t in func_cands:
             cx, cy = t.c
             if not (body[0] - 1 <= cx <= body[2] + 1 and body[1] - 1 <= cy <= body[3] + 1):
@@ -1763,9 +1763,19 @@ def extract_page(page, pno: int) -> dict:
         for t in terminals:
             if t.kind == "pin":
                 pin_xy.setdefault(t.connector, []).append((t.pin, t.xy))
-        for conn, tables in analyze_tables(page, body_all, pin_funcs, pin_xy).items():
+        found = analyze_tables(page, body_all, pin_funcs, pin_xy)
+        # a body labelled for two connectors (D57 / D58) offers each table to both: it belongs to the one whose
+        # pins it names most
+        owner = {}
+        for conn, tables in found.items():
+            for k, tb in enumerate(tables):
+                key = tuple(tb.get("rect", ())) or (conn, k)           # one drawn table
+                n = len(tb.get("pins", {}))
+                if n and (key not in owner or n > owner[key][0]):
+                    owner[key] = (n, conn, tb)
+        for n, conn, tb in owner.values():
             behaviors.setdefault(conn, {"kind": "switch", "coil": [], "switches": [], "ganged": False})
-            behaviors[conn]["tables"] = tables
+            behaviors[conn].setdefault("tables", []).append(tb)
     except Exception as ex:
         warnings.append(f"switch table analysis failed: {ex}")
 

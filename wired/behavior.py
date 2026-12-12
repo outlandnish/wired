@@ -8,6 +8,8 @@ Returns, per connector, e.g.
 """
 from __future__ import annotations
 
+import re
+
 import math
 
 
@@ -239,7 +241,8 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
             t = " ".join(s["text"].strip() for s in l["spans"] if s["text"].strip())
             if t:
                 x0, y0, x1, y1 = l["bbox"]
-                words.append((t.replace("–", "-"), ((x0 + x1) / 2, (y0 + y1) / 2), l["bbox"]))
+                words.append((t.replace("–", "-"), ((x0 + x1) / 2, (y0 + y1) / 2), l["bbox"],
+                              tuple(round(v) for v in l["dir"])))
     from .extract import geometry
     # switch position tables: any stroked rectangle (drawn as "re", a quad or four lines)
     grids = [sh.bbox for sh in geometry(page).shapes
@@ -249,6 +252,9 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
         funcs = pin_funcs.get(conn, {})
         tables = [gr for gr in grids if r[0] - 1 <= gr[0] and gr[2] <= r[2] + 1 and r[1] - 1 <= gr[1] and gr[3] <= r[3] + 1
                   and (gr[2] - gr[0]) < (r[2] - r[0]) - 2]
+        if not tables:
+            # a small switch whose whole body is its table (the A/T Park/Neutral switch: P / N rows)
+            tables = [gr for gr in grids if all(abs(gr[i] - r[i]) <= 1.5 for i in range(4))][:1]
         result = []
         for tb in tables:
             # contact dots: small closed curve groups inside the table
@@ -271,11 +277,40 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
                     dots.append(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
             if len(dots) < 2:
                 continue
-            inside = [(t, c) for t, c, bb in words if _inside(c, tb, 0.5)]
+            rot = [(t, c, bb) for t, c, bb, dr in words if _inside(c, tb, 0.5) and dr in ((0, -1), (0, 1))]
+            if rot and len(rot) >= 2 and min(bb[3] for t, c, bb in rot) < min(d[1] for d in dots):
+                # positions as columns (rotated names on top), terminals as rows (the wiper switch)
+                rt = _rotated_table(tb, dots, rot, [(t, c) for t, c, bb, dr in words if _inside(c, tb, 0.5)],
+                                    thin + blades, funcs)
+                if rt:
+                    result.append(dict(rt, rect=[round(v, 1) for v in tb]))
+                continue
+            inside = [(t, c) for t, c, bb, dr in words if _inside(c, tb, 0.5)]
             top_y = min(c[1] for t, c in inside) if inside else tb[1]
             header = [(t, c) for t, c in inside if c[1] - top_y < 6 and c[0] > tb[0] + 15]
             if not header:
-                continue
+                # no terminal names over the columns (seat heater switch): each column of contacts is the pin
+                # whose lead leaves the table straight above or below it
+                xs = []
+                for d in sorted(dots):
+                    if not xs or d[0] - xs[-1][-1] > 3:
+                        xs.append([d[0]])
+                    else:
+                        xs[-1].append(d[0])
+                header = []
+                pins_here = pin_xy.get(conn, []) if pin_xy else []
+                for k, grp in enumerate(xs, 1):
+                    x = sum(grp) / len(grp)
+                    pn = _follow_to_pin(x, tb, thin, pins_here)
+                    if pn is None:
+                        near = min(pins_here, key=lambda pq: abs(pq[1][0] - x), default=None)
+                        pn = near[0] if near and abs(near[1][0] - x) <= 6 else None
+                    nm = next((f for f, q in funcs.items() if q == pn), None) if pn else None
+                    header.append((nm or pn or f"c{k}", (x, top_y)))
+                    if pn and not nm:
+                        funcs = dict(funcs, **{pn: pn})
+                if not any(n for n, _ in header if not re.fullmatch(r"c\d+", n)):
+                    continue
             col_x = sorted((c[0], t) for t, c in header)
             first_col_right = min(x for x, _ in col_x) - 15
             # map each column to a pin: same terminal name, else the pin straight above/below the column
@@ -292,7 +327,8 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
                     if abs(near[1][0] - x) <= 4:
                         col_pin[name] = near[0]
             # rows come from the position labels in the first column (a row may have no connections)
-            row_labels = sorted(((c[1], t) for t, c in inside if c[0] < first_col_right and c[1] - top_y >= 6),
+            row_labels = sorted(((c[1], t) for t, c in inside if c[0] < first_col_right and (c[1] - top_y >= 6 or
+                                 not any(abs(c[1] - h[1][1]) < 1 and h[0] == t for h in header))),
                                 key=lambda r0: r0[0])
             # position labels sit in one column; captions ("Dimmer / Switch") sit apart from it
             lab_x = {t: c[0] for t, c in inside}
@@ -307,9 +343,14 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
                 for i in range(len(ds)):
                     ug.f(i)
                 for a, b in thin + blades:
-                    if abs(a[1] - b[1]) < 0.5 and abs(a[1] - ds[0][1] if ds else 99) < 1.5:
+                    if abs(a[1] - b[1]) < 0.5 and ds:
                         lo, hi = sorted((a[0], b[0]))
-                        on = [i for i, d in enumerate(ds) if lo - 2.5 <= d[0] <= hi + 2.5]
+                        # only the dots on this line: a row can hold two lines a few points apart (seat heater High)
+                        on = [i for i, d in enumerate(ds) if lo - 2.5 <= d[0] <= hi + 2.5 and abs(d[1] - a[1]) < 1.5]
+                        # a column with no pin (it leads to a lamp drawn under the table): a line through it
+                        # passes through that load, it doesn't join the terminals either side
+                        if any(re.fullmatch(r"c\d+", min(col_x, key=lambda cx: abs(cx[0] - ds[i][0]))[1]) for i in on):
+                            continue
                         for i in on[1:]:
                             ug.u(on[0], i)
                 comp = {}
@@ -325,11 +366,84 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
                         for j in range(i + 1, len(pins)):
                             closed.append([pins[i], pins[j]])
                 positions.append({"name": label, "groups": grps, "closed": closed})
+            if positions and all(p["closed"] for p in positions) and \
+                    len({json_key(p["closed"]) for p in positions}) == 1:
+                # every listed position closes the same contacts (Park/Neutral: P, N): the others leave it open
+                positions.append({"name": "other", "groups": [], "closed": []})
             if positions and any(p["groups"] for p in positions):
-                result.append({"terminals": [t for _, t in col_x], "pins": col_pin, "positions": positions})
+                result.append({"terminals": [t for _, t in col_x], "pins": col_pin, "positions": positions,
+                               "rect": [round(v, 1) for v in tb]})
         if result:
             out[conn] = result
     return out
+
+
+def json_key(pairs):
+    return tuple(sorted(tuple(sorted(p)) for p in pairs))
+
+
+def _follow_to_pin(x, tb, lines, pins):
+    """The pin a table column's lead reaches: start where a line leaves the table's top or bottom edge at x,
+    follow joined line pieces (corners included) until one ends at a pin."""
+    starts = [q for a, b in lines for q in (a, b) if abs(q[0] - x) < 1.5 and (abs(q[1] - tb[3]) < 1.5 or abs(q[1] - tb[1]) < 1.5)]
+    if not starts:
+        return None
+    seen, st = set(), list(starts)
+    while st:
+        p = st.pop()
+        key = (round(p[0], 1), round(p[1], 1))
+        if key in seen:
+            continue
+        seen.add(key)
+        for pin, xy in pins:
+            if _d(p, xy) < 9:             # the pin's point is its label, a few points past where the lead ends
+                return pin
+        for a, b in lines:
+            for u, v in ((a, b), (b, a)):
+                if _d(u, p) < 1.0 and not _inside(v, tb, -1):
+                    st.append(v)
+    return None
+
+
+def _rotated_table(tb, dots, rot, flat, lines, funcs):
+    """A position table drawn turned: position names on top (rotated), terminal names down the left, contacts
+    joined by vertical lines within a position's column."""
+    first_dot_y = min(d[1] for d in dots)
+    cols = sorted((c[0], t) for t, c, bb in rot if bb[3] < first_dot_y)
+    rows = sorted((c[1], t) for t, c in flat if c[0] < cols[0][0] - 5 and c[1] > first_dot_y - 6)
+    if len(cols) < 2 or len(rows) < 2:
+        return None
+    names = [t for _, t in rows]
+    row_pin = {}
+    for _, name in rows:
+        if name in funcs:
+            row_pin[name] = funcs[name]
+    positions = []
+    for cx, label in cols:
+        ds = sorted((d for d in dots if abs(d[0] - cx) < 5), key=lambda d: d[1])
+        ug = _UF()
+        for i in range(len(ds)):
+            ug.f(i)
+        for a, b in lines:
+            if ds and abs(a[0] - b[0]) < 0.5 and abs(a[0] - ds[0][0]) < 1.5:
+                lo, hi = sorted((a[1], b[1]))
+                on = [i for i, d in enumerate(ds) if lo - 2.5 <= d[1] <= hi + 2.5]
+                for i in on[1:]:
+                    ug.u(on[0], i)
+        comp = {}
+        for i, d in enumerate(ds):
+            comp.setdefault(ug.f(i), []).append(min(rows, key=lambda r: abs(r[0] - d[1]))[1])
+        grps = [sorted(set(v), key=names.index) for v in comp.values() if len(set(v)) > 1]
+        closed = []
+        for gp in grps:
+            pins = [row_pin[n] for n in gp if n in row_pin]
+            for i in range(len(pins)):
+                for j in range(i + 1, len(pins)):
+                    closed.append([pins[i], pins[j]])
+        positions.append({"name": label, "groups": grps, "closed": closed})
+    if not any(p["groups"] for p in positions):
+        return None
+    return {"terminals": names, "pins": row_pin, "positions": positions}
 
 
 def internal_contacts(page, rect, pin_pts):
