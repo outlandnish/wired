@@ -1,0 +1,161 @@
+"""Regression tests against hand-checked pages of the 2012 BRZ EWD.
+
+Point WIRED_PDF at the manual (defaults to manuals/BRZ-wiring.pdf); skipped if it isn't there.
+"""
+import os
+
+import pytest
+
+pymupdf = pytest.importorskip("pymupdf")
+from wired.extract import extract_page  # noqa: E402
+
+PDF = os.environ.get("WIRED_PDF", os.path.join(os.path.dirname(__file__), "..", "manuals", "BRZ-wiring.pdf"))
+pytestmark = pytest.mark.skipif(not os.path.exists(PDF), reason="BRZ manual not present")
+
+
+def links(pno):
+    doc = pymupdf.open(PDF)
+    r = extract_page(doc[pno - 1], pno)
+    return {frozenset((w["a"], w["b"])): w for w in r["wires"]}, r
+
+
+def test_horn_page_302():
+    w, r = links(302)
+    expect = [
+        ("A76-1", "1D-1", "W"), ("AD2-26", "RELAY:HORN-2", "BR-Y"), ("3D-31", "AD2-26", "BR"),
+        ("3D-32", "D51-12", "L"), ("A49-2", "FUSE:HORN NO.1-2", "B-G"), ("A52-1", "FUSE:HORN NO.2-2", "W-R"),
+        ("A10-9", "A49-1", "B"), ("A9-11", "p302:S0", "B"), ("GND:A7", "p302:S0", "B"),
+    ]
+    for a, b, col in expect:
+        assert frozenset((a, b)) in w, f"missing {a} <-> {b}"
+        assert w[frozenset((a, b))]["color"] == col
+    # relay output bus feeds both horn fuses
+    hubs = [x for x in r["terminals"] if x["kind"] == "splice" and x["extra"].get("implicit")]
+    fed = {frozenset(k) for k in w}
+    assert any(frozenset((h["id"], "RELAY:HORN-3")) in fed and frozenset((h["id"], "FUSE:HORN NO.1-1")) in fed
+               for h in hubs)
+    assert not r["warnings"]
+
+
+def test_parking_light_not_shorted_176():
+    w, _ = links(176)
+    assert frozenset(("A10-6", "A60-4")) in w
+    assert frozenset(("A60-2", "p176:S0")) in w
+
+
+def test_power_source_names_53():
+    _, r = links(53)
+    conns = {t["connector"] for t in r["terminals"] if t["kind"] == "pin"}
+    for c in ("FUSE:HORN NO.1", "RELAY:HORN", "FUSE:EPS", "RELAY:DIM"):
+        assert c in conns
+
+
+def test_can_junction_144():
+    w, _ = links(144)
+    assert frozenset(("D43-2", "D7-6")) in w and w[frozenset(("D43-2", "D7-6"))]["color"] == "BR"
+    assert w[frozenset(("D43-3", "D5-14"))]["color"] == "P"     # pin letter "B" is not the wire colour
+    # the P-L wire's stripe must not short D27-13 straight into the junction bus
+    assert not any("D27-13" in k and len(k) == 2 and any(x.startswith("p144:N") for x in k) for k in w)
+
+
+def test_striped_wire_corner_289():
+    _, r = links(289)
+    ends = {t["id"] for t in r["terminals"] if t["kind"] == "end"}
+    assert "p289:E219,173" not in ends and "p289:E219,301" not in ends
+
+
+def test_ignition_coils_get_their_own_codes_105_94():
+    for pno in (105, 94):
+        w, _ = links(pno)
+        assert frozenset(("AC1-9", "C38-3")) in w, pno      # coil No.1, not the next coil's C28
+        assert w[frozenset(("AC1-9", "C38-3"))]["color"] == "L-Y"
+    w, _ = links(105)
+    assert frozenset(("AC1-20", "C28-3")) in w and frozenset(("AC1-31", "C39-3")) in w
+
+
+def test_vertical_relay_names_338():
+    _, r = links(338)
+    ids = {t["id"] for t in r["terminals"] if t["kind"] == "pin"}
+    assert not any(i.startswith("?box") for i in ids)
+    assert {"RELAY:FAN NO.1-2", "RELAY:FAN NO.2-3", "RELAY:FAN NO.3-3"} <= ids
+
+
+def test_internal_lead_labels_ignored_158():
+    w, _ = links(158)
+    assert w[frozenset(("A13-1", "A22-2"))]["color"] == "L"   # not the filter's internal G-B lead
+
+
+def test_letter_pin_belongs_to_its_body_173():
+    w, _ = links(173)
+    assert frozenset(("H1-1", "p173:R220")) in w
+
+
+def test_variant_tags_starting_117():
+    _, r = links(117)
+    by = {(x["a"], x["b"]): x for x in r["wires"]}
+    hub = next(a for a, b in by if b == "RELAY:INHIBITOR-3")
+    assert by[(hub, "RELAY:INHIBITOR-3")]["tags"] == ["A/T"]
+    assert by[(hub, "p117:L322")]["tags"] == ["M/T"] and by[(hub, "p117:L322")]["color"] == "Y-P"
+    assert by[(hub, "RELAY:ST-2")]["tags"] == []                 # shared lead belongs to both variants
+
+
+def test_overlapping_strokes_keep_label_66():
+    w, _ = links(66)
+    assert w[frozenset(("D25-9", "D41-16"))]["color"] == "LG"     # spine + colour both end at pins
+
+
+def test_stripe_bridges_jog_and_stacked_joint_pin_54():
+    w, _ = links(54)
+    assert w[frozenset(("AD3-4", "D55-8"))]["color"] == "W-B"     # stripe-only jog, "4" stacked over AD3
+    assert frozenset(("AD3-3", "D55-6")) in w
+
+
+def test_arrow_destinations_106():
+    _, r = links(106)
+    dests = {tuple(t["extra"]["dest"]) for t in r["terminals"] if t["kind"] == "ref"}
+    assert ("HEATER Relay",) in dests and ("FAN NO. 3 Relay",) in dests
+    assert ("FAN NO. 1 Relay", "FAN NO. 2 Relay") in dests
+    assert not [t for t in r["terminals"] if t["kind"] == "end"]
+
+
+def test_number_stacked_over_letter_288():
+    w, _ = links(288)
+    assert frozenset(("D57-3", "p288:R169")) in w and frozenset(("D58-3", "p288:R356")) in w
+
+
+def test_joint_pin_reach_226():
+    w, _ = links(226)
+    assert frozenset(("AL2-1", "L2-9")) in w
+
+
+def test_shields_109():
+    w, r = links(109)
+    sh = {x["a"]: x["b"] for x in r["wires"] if x["kind"] == "drain"}
+    assert "A34-35" in sh.values() and "A34-29" in sh.values()
+    shielded = {frozenset((x["a"], x["b"])) for x in r["wires"] if x["shield"]}
+    assert frozenset(("A34-27", "AC1-14")) in shielded
+    assert not any("L662" in a or "L662" in b for a, b in map(tuple, shielded))   # bus wires aren't shielded
+
+
+def behaviors(pno):
+    doc = pymupdf.open(PDF)
+    return extract_page(doc[pno - 1], pno)
+
+
+def test_relay_internals():
+    b = behaviors(302)["behaviors"]["RELAY:HORN"]
+    assert b["coil"] == ["1", "2"] and b["switches"] == [{"common": "3", "no": ["5"], "nc": []}]
+    b = behaviors(338)["behaviors"]["RELAY:FAN NO.2"]                      # changeover
+    assert b["switches"] == [{"common": "3", "no": ["5"], "nc": ["4"]}]
+    b = behaviors(53)["behaviors"]["RELAY:ST CUT"]                         # normally closed
+    assert b["switches"] == [{"common": "3", "no": [], "nc": ["4"]}]
+
+
+def test_ignition_switch_selector_54():
+    r = behaviors(54)
+    b = r["behaviors"]["D55"]
+    assert b["kind"] == "selector" and b["ganged"]
+    assert {(s["common"], tuple(s["reach"])) for s in b["switches"]} == {("2", ("3", "4")), ("7", ("6", "8"))}
+    funcs = {t["id"]: t["extra"].get("func") for t in r["terminals"] if t["kind"] == "pin"}
+    assert funcs["D55-2"] == "AM1" and funcs["D55-6"] == "IG2" and funcs["D55-8"] == "ST2"
+    assert "AM1-2" not in funcs                    # terminal name inside a body is not a harness joint

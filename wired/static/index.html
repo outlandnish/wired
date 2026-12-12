@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>wired · wiring inspector</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/d3.min.js"></script>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db;
+    --accent: #d9480f; --accent-soft: rgba(217, 72, 15, .16); --sel: #1c7ed6;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #9a988f; --line: #33322e;
+            --accent: #ff7a3d; --accent-soft: rgba(255, 122, 61, .2); --sel: #4dabf7; }
+    #page img { filter: invert(.92) hue-rotate(180deg); }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  header { height: 48px; display: flex; align-items: center; gap: 14px; padding: 0 14px;
+    border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+  header h1 span { color: var(--accent); }
+  #q { flex: 0 1 380px; height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px;
+    background: var(--bg); color: var(--ink); font: inherit; }
+  #stats { color: var(--muted); font-size: 12px; margin-left: auto; }
+  main { display: grid; grid-template-columns: 270px 1fr 380px; height: calc(100% - 48px); }
+  aside, section { overflow: auto; }
+  aside { background: var(--panel); border-right: 1px solid var(--line); }
+  #right { border-left: 1px solid var(--line); border-right: 0; }
+  .h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+    padding: 12px 14px 6px; }
+  .item { padding: 6px 14px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
+  .item:hover { background: var(--accent-soft); }
+  .item.on { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+  .code { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+  .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--line); color: var(--muted);
+    text-transform: uppercase; letter-spacing: .04em; }
+  details summary { cursor: pointer; padding: 5px 14px; list-style: none; }
+  details summary::-webkit-details-marker { display: none; }
+  details summary:hover { background: var(--accent-soft); }
+  .pages { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 14px 8px 24px; }
+  .pg { font-family: var(--mono); font-size: 11px; padding: 2px 6px; border: 1px solid var(--line);
+    border-radius: 4px; cursor: pointer; background: var(--panel); color: var(--ink); }
+  .pg:hover, .pg.on { border-color: var(--accent); color: var(--accent); }
+  #center { position: relative; display: flex; flex-direction: column; }
+  #toolbar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line);
+    background: var(--panel); }
+  #toolbar button { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+  #toolbar button:hover { border-color: var(--accent); }
+  #ptitle { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #scroll { flex: 1; overflow: auto; }
+  #page { position: relative; margin: 16px auto; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.12); }
+  #page img, #page svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  svg .pin { fill: transparent; stroke: transparent; cursor: pointer; }
+  svg .pin:hover { stroke: var(--sel); stroke-width: 1.2; fill: rgba(28,126,214,.12); }
+  /* highlight = soft halo + white-cased centre line, visible over any wire colour */
+  svg .halo { fill: none; stroke: var(--accent); stroke-width: 11; stroke-opacity: .28; stroke-linecap: round; }
+  svg .case { fill: none; stroke: #fff; stroke-width: 3.6; stroke-linecap: round; }
+  svg .core { fill: none; stroke: var(--accent); stroke-width: 1.9; stroke-linecap: round; }
+  svg .core.jb { stroke-dasharray: 3 2.5; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0 !important; border-radius: 0 !important; }
+  .seg button.on { background: var(--accent) !important; color: #fff !important; }
+  #toolbar select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    border-radius: 5px; padding: 2px 4px; }
+  #schem { flex: 1; overflow: auto; display: none; padding: 14px 18px 40px; }
+  #schem.on { display: block; }
+  #schem h3 { margin: 0 0 2px; font-family: var(--mono); font-size: 16px; }
+  #schem .lead { color: var(--muted); margin-bottom: 12px; font-size: 12px; }
+  #schem svg { display: block; overflow: visible; }
+  .sn rect { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
+  .sn.root rect { fill: var(--accent-soft); stroke: var(--accent); }
+  .sn.focus rect { stroke-width: 2.4; }
+  .sn.dev rect { stroke: var(--ink); stroke-opacity: .45; cursor: pointer; }
+  .sn.dev:hover rect { stroke: var(--sel); stroke-width: 1.6; stroke-opacity: 1; }
+  .sn.conn rect { fill: var(--bg); stroke-dasharray: 3 2; cursor: pointer; }
+  .sn.conn:hover rect { stroke: var(--sel); }
+  .sn.thru rect { fill: var(--bg); }
+  .sn text { fill: var(--ink); font-size: 11px; }
+  .sn .pinid { font-family: var(--mono); font-size: 11px; font-weight: 600; }
+  .sn .fn { fill: var(--accent); font-family: var(--mono); font-size: 11px; font-weight: 600; }
+  .sn .nm { fill: var(--muted); font-size: 10px; }
+  .sw-out { fill: none; stroke: var(--ink); stroke-opacity: .55; stroke-width: 5.2; }
+  .sw-in { fill: none; stroke-width: 3.2; }
+  .sw-thru { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 4 3; }
+  .wl { font-family: var(--mono); font-size: 9.5px; fill: var(--muted); }
+  .wl.pg { cursor: pointer; fill: var(--sel); }
+  .wl.pg:hover { text-decoration: underline; }
+  .rowsep { stroke: var(--line); }
+  .gnd line { stroke: var(--ink); stroke-width: 1.4; }
+  #crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 10px; font-size: 12px; }
+  #crumbs .nav { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    border-radius: 5px; padding: 2px 8px; cursor: pointer; }
+  #crumbs .nav:disabled { opacity: .35; cursor: default; }
+  #crumbs .crumb { font-family: var(--mono); padding: 2px 6px; border-radius: 4px; cursor: pointer; color: var(--sel); }
+  #crumbs .crumb:hover { background: var(--accent-soft); }
+  #crumbs .crumb.here { color: var(--ink); font-weight: 600; cursor: default; background: var(--accent-soft); }
+  #crumbs .sep { color: var(--muted); }
+  #opts { position: relative; }
+  #optsBtn { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  #optsBtn.active { border-color: var(--accent); color: var(--accent); }
+  #optsPanel { display: none; position: absolute; top: 34px; left: 0; z-index: 20; width: 380px; max-height: 70vh; overflow: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.15); padding: 8px 0; }
+  #optsPanel.on { display: block; }
+  #optsPanel .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
+  #optsPanel select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
+  .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
+  svg .endring { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+  svg .selring { fill: rgba(28,126,214,.18); stroke: var(--sel); stroke-width: 1.8; }
+  #insp { padding: 0 0 20px; }
+  .card { padding: 4px 14px 10px; }
+  .card h2 { margin: 6px 0 2px; font-size: 18px; font-family: var(--mono); }
+  .card .name { font-size: 14px; }
+  .kv { display: grid; grid-template-columns: 78px 1fr; gap: 3px 8px; margin-top: 8px; font-size: 12px; }
+  .kv div:nth-child(odd) { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  td { padding: 4px 6px; border-top: 1px solid var(--line); vertical-align: top; }
+  tr.click { cursor: pointer; }
+  tr.click:hover td { background: var(--accent-soft); }
+  .wc { display: inline-flex; align-items: center; gap: 3px; font-family: var(--mono); font-size: 11px; }
+  .sw { width: 18px; height: 8px; border-radius: 2px; border: 1px solid rgba(0,0,0,.35); display: inline-block; }
+  .link { color: var(--sel); cursor: pointer; }
+  .link:hover { text-decoration: underline; }
+  #graph { width: 100%; height: 300px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  #graph text { font-size: 10px; fill: var(--ink); pointer-events: none; }
+  #graph .gl { stroke: var(--muted); stroke-opacity: .5; }
+  #graph circle { cursor: pointer; stroke: var(--panel); stroke-width: 1.5; }
+  .empty { color: var(--muted); padding: 20px 14px; }
+  .warn { color: var(--accent); font-size: 12px; padding: 4px 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>wired<span>·</span></h1>
+  <input id="q" placeholder="Search: A49, ECM, HORN, fuse, 1D-1, GND A7 …" autocomplete="off">
+  <div id="opts"><button id="optsBtn">Vehicle options</button><div id="optsPanel"></div></div>
+  <div id="stats"></div>
+</header>
+<main>
+  <aside id="left"></aside>
+  <section id="center">
+    <div id="toolbar">
+      <button id="prev">‹</button><button id="next">›</button>
+      <span class="code" id="pno"></span>
+      <span class="seg"><button id="mPage" class="on">Page</button><button id="mSchem">Schematic</button></span>
+      <span id="pageTools"><button id="zout">−</button> <button id="zin">+</button></span>
+      <span id="schemTools" style="display:none">follow through devices
+        <select id="depth"><option value="0">off</option><option value="1" selected>1 hop</option><option value="2">2 hops</option></select>
+        <label><input type="checkbox" id="allpins"> all pins</label></span>
+      <span id="ptitle"></span>
+    </div>
+    <div id="scroll"><div id="page"><img id="img" alt=""><svg id="ov"></svg></div></div>
+    <div id="schem"></div>
+  </section>
+  <aside id="right"><div id="insp"><div class="empty">Click a pin on the diagram, or search for a component, fuse, relay, connector or ground.</div></div></aside>
+</main>
+<script>
+const WIRE = { B:"#111", W:"#f4f4f4", R:"#e03131", G:"#2f9e44", L:"#1c7ed6", Y:"#fcc419", BR:"#8b4513",
+  LG:"#8ce99a", GR:"#868e96", O:"#fd7e14", P:"#f783ac", SB:"#74c0fc", V:"#7048e8", BE:"#e9d8a6",
+  LA:"#b197fc", PU:"#9c36b5" };
+const PASS = new Set(["jb", "joint", "junction"]);
+const TYPE_LABEL = { part:"part", fuse:"fuse", relay:"relay", jb:"J/B", joint:"joint", junction:"junction", ground:"ground" };
+let G, adj = {}, pageNodes = {}, pageEdges = {}, pages = [], cur = 0, zoom = 1.25, sel = null, hlEdges = new Set();
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+function chip(color) {
+  if (!color) return '<span class="sub">—</span>';
+  const [a, b] = color.split("-");
+  const bg = b ? `linear-gradient(${WIRE[a]||"#ccc"} 0 55%, ${WIRE[b]||"#ccc"} 55% 100%)` : (WIRE[a]||"#ccc");
+  return `<span class="wc"><span class="sw" style="background:${bg}"></span>${esc(color)}</span>`;
+}
+const comp = nid => { const n = G.nodes[nid]; return G.components[(n && n.connector) || nid] || null; };
+const compName = nid => { const c = comp(nid); return c ? c.name || c.id : nid; };
+
+// ------------------------------------------------------------------ vehicle options (variants)
+let OPT = {};
+try { OPT = JSON.parse(localStorage.getItem("wired-opts") || "{}"); } catch (e) { OPT = {}; }
+let STATE = null;
+try { STATE = localStorage.getItem("wired-state") || null; } catch (e) {}
+const KEYPOS = { OFF: "LOCK", ACC: "ACC", ON: "ON", START: "START" };
+function energised(cid) {
+  const ps = G.components._power_states; if (!ps || !STATE) return null;
+  const st = ps.states.find(x => x.name.startsWith(STATE === "ON" ? "ON" : STATE));
+  return st ? st.energised.includes(cid) : null;
+}
+/* Which other pins of a device a signal can pass to, and when. */
+function throughPins(cid, entry) {
+  const c = G.components[cid]; const b = c && c.behavior;
+  const pinOf = id => id.slice(id.lastIndexOf("-") + 1);
+  const ep = pinOf(entry), full = p => `${cid}-${p}`;
+  if (!b) return c.pins.filter(p => p !== entry).map(p => ({ pin: p, note: "", active: true }));
+  const out = [];
+  if (b.kind === "relay") {
+    const en = energised(cid);
+    if ((b.coil || []).includes(ep)) b.coil.filter(p => p !== ep).forEach(p => out.push({ pin: full(p), note: "coil", active: true }));
+    for (const sw of b.switches) {
+      if (sw.common === ep) {
+        sw.no.forEach(p => out.push({ pin: full(p), note: "when energised", active: en !== false }));
+        sw.nc.forEach(p => out.push({ pin: full(p), note: "when not energised", active: en !== true }));
+      }
+      if (sw.no.includes(ep)) out.push({ pin: full(sw.common), note: "when energised", active: en !== false });
+      if (sw.nc.includes(ep)) out.push({ pin: full(sw.common), note: "when not energised", active: en !== true });
+    }
+  } else if (b.positions) {
+    const want = STATE ? KEYPOS[STATE] : null;
+    const by = {};
+    for (const pos of b.positions) for (const [a, z] of pos.closed) {
+      const other = a === ep ? z : z === ep ? a : null;
+      if (other) (by[other] ||= []).push(pos.name);
+    }
+    for (const [p, names] of Object.entries(by))
+      out.push({ pin: full(p), note: names.join("/"), active: !want || names.includes(want) });
+  } else {
+    for (const sw of b.switches) {
+      const all = [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])];
+      if (sw.common === ep) all.forEach(p => out.push({ pin: full(p), note: "switched", active: true }));
+      if (all.includes(ep)) out.push({ pin: full(sw.common), note: "switched", active: true });
+    }
+  }
+  return out.filter(o => G.nodes[o.pin]);
+}
+
+function edgeOK(ei) {
+  const c = G.edges[ei].cond; if (!c) return true;
+  for (const [f, v] of c) if (f in OPT && OPT[f] !== v) return false;
+  return true;
+}
+function renderOpts() {
+  const feats = G.features || {};
+  let h = `<div class="h">Ignition / power state</div><div class="row"><span>Key position or push-start state</span>
+    <select id="stateSel"><option value="">any (show all)</option>${["OFF", "ACC", "ON", "START"].map(x =>
+      `<option value="${x}" ${STATE === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
+    <div class="h">Hide wires that don't apply to your car</div>`;
+  for (const f of Object.keys(feats).sort()) {
+    const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
+    const [y, n] = f === "Automatic transmission (A/T)" ? ["A/T", "M/T"] : ["with", "without"];
+    h += `<div class="row"><span>${esc(f)}</span><select data-f="${esc(f)}">
+      <option value="any" ${cur === "any" ? "selected" : ""}>either</option>
+      <option value="yes" ${cur === "yes" ? "selected" : ""}>${y}</option>
+      <option value="no" ${cur === "no" ? "selected" : ""}>${n}</option></select></div>`;
+  }
+  $("#optsPanel").innerHTML = h;
+  $("#stateSel").onchange = () => {
+    STATE = $("#stateSel").value || null;
+    try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
+    refreshAll();
+  };
+  $("#optsPanel").querySelectorAll("select[data-f]").forEach(sl => sl.onchange = () => {
+    const f = sl.dataset.f;
+    if (sl.value === "any") delete OPT[f]; else OPT[f] = sl.value === "yes";
+    try { localStorage.setItem("wired-opts", JSON.stringify(OPT)); } catch (e) {}
+    $("#optsBtn").classList.toggle("active", Object.keys(OPT).length > 0);
+    $("#optsBtn").textContent = Object.keys(OPT).length ? `Vehicle options (${Object.keys(OPT).length})` : "Vehicle options";
+    refreshAll();
+  });
+}
+function refreshAll() {
+  if (mode === "schem" && schemRoot) renderSchematic(schemRoot, schemPin, { push: false });
+  else if (sel && G.components[sel.id]) selectComp(sel.id);
+  else if (sel && G.nodes[sel.id]) selectPin(sel.id, true);
+  else drawOverlay();
+}
+$("#optsBtn").onclick = e => { e.stopPropagation(); $("#optsPanel").classList.toggle("on"); };
+document.addEventListener("click", e => { if (!e.target.closest("#opts")) $("#optsPanel").classList.remove("on"); });
+
+function isStop(nid) {
+  const n = G.nodes[nid] || {};
+  return n.kind === "ground" || n.kind === "shield" || n.kind === "ref" || (n.kind === "pin" && !PASS.has(n.ctype));
+}
+function net(start) {
+  const seen = new Set([start]), edges = new Set(), ends = [], via = [], q = [start];
+  while (q.length) {
+    const c = q.shift();
+    for (const [nx, ei] of adj[c] || []) {
+      if (!edgeOK(ei)) continue;
+      edges.add(ei);
+      if (seen.has(nx)) continue;
+      seen.add(nx);
+      if (isStop(nx)) ends.push(nx); else { q.push(nx); if ((G.nodes[nx]||{}).kind === "pin") via.push(nx); }
+    }
+  }
+  return { ends, via, edges };
+}
+function shieldRow(es) {
+  const ids = [...new Set([...es].map(i => G.edges[i].shield).filter(Boolean))];
+  if (!ids.length) return "";
+  const drains = [...new Set(ids.map(id => ((G.shields || {})[id] || {}).drain).filter(Boolean))]
+    .filter(d => !/^p\d+:/.test(d) || true);
+  const named = drains.filter(d => G.nodes[d] && G.nodes[d].kind === "pin");
+  const spl = drains.length - named.length;
+  return `<div>shielded</div><div>yes, drain → ${named.map(d => `<span class="link" data-pin="${esc(d)}">${esc(d)}</span>`).join(", ")}${
+    spl ? `${named.length ? " and " : ""}${spl} ground splice${spl > 1 ? "s" : ""}` : ""}${drains.length ? "" : "not drawn"}</div>`;
+}
+const colorsOf = es => [...new Set([...es].map(i => G.edges[i].color).filter(Boolean))].sort();
+const pagesOf = es => [...new Set([...es].map(i => G.edges[i].page))].sort((a, b) => a - b);
+
+// ------------------------------------------------------------------ page view
+function showPage(p, keepScroll) {
+  if (!G.pages[p]) return;
+  cur = p;
+  const [W, H] = G.page_size;
+  const el = $("#page");
+  el.style.width = (W * zoom) + "px"; el.style.height = (H * zoom) + "px";
+  $("#img").src = `/page/${p}.png`;
+  $("#pno").textContent = "p." + p;
+  const info = G.pages[p];
+  $("#ptitle").textContent = info.system || info.title || "";
+  drawOverlay();
+  document.querySelectorAll("#left .pg").forEach(b => b.classList.toggle("on", +b.dataset.p === p));
+  if (!keepScroll) $("#scroll").scrollTop = 0;
+}
+function drawOverlay() {
+  const [W, H] = G.page_size, svg = $("#ov");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  let s = "", halo = "", core = "";
+  for (const ei of pageEdges[cur] || []) {
+    if (!hlEdges.has(ei)) continue;
+    const e = G.edges[ei];
+    const d = e.path.map(([x0, y0, x1, y1]) => `M${x0} ${y0}L${x1} ${y1}`).join("");
+    halo += `<path class="halo" d="${d}"/>`;
+    core += `<path class="case" d="${d}"/><path class="core ${e.kind === "wire" ? "" : "jb"}" d="${d}"/>`;
+  }
+  s += halo + core;
+  const endsSet = new Set(sel && sel.ends || []);
+  for (const nid of pageNodes[cur] || []) {
+    const n = G.nodes[nid];
+    for (const [p, x, y] of n.at) {
+      if (p !== cur) continue;
+      if (sel && nid === sel.id) s += `<circle class="selring" cx="${x}" cy="${y}" r="7"/>`;
+      else if (endsSet.has(nid)) s += `<circle class="endring" cx="${x}" cy="${y}" r="7"/>`;
+      if (n.kind === "pin" || n.kind === "ground")
+        s += `<circle class="pin" data-id="${esc(nid)}" cx="${x}" cy="${y}" r="7"><title>${esc(nid)} · ${esc(compName(nid))}</title></circle>`;
+    }
+  }
+  svg.innerHTML = s;
+}
+$("#ov").addEventListener("click", ev => {
+  const id = ev.target.dataset && ev.target.dataset.id;
+  if (id) selectPin(id, true);
+});
+
+// ------------------------------------------------------------------ inspector
+function selectPin(nid, stay) {
+  const n = G.nodes[nid]; if (!n) return;
+  const r = net(nid);
+  sel = { id: nid, ends: r.ends };
+  hlEdges = r.edges;
+  const c = comp(nid);
+  const pgs = pagesOf(r.edges);
+  let h = `<div class="card"><h2>${esc(nid)}</h2>
+    <div class="name">${esc(c ? c.name : "")} ${c ? `<span class="tag">${TYPE_LABEL[c.type]||c.type}</span>` : ""}</div>
+    <div class="kv"><div>wire</div><div>${colorsOf(r.edges).map(chip).join(" ") || "—"}</div>
+    ${c && c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
+    <div>component</div><div>${c ? `<span class="link" data-comp="${esc(c.id)}">${esc(c.id)}</span>` : "—"}</div>
+    ${shieldRow(r.edges)}
+    <div>on pages</div><div>${pgs.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ") || "—"}</div></div></div>
+    <div class="h">Connects to (${r.ends.length})</div><table>`;
+  for (const e of r.ends.sort()) {
+    const ec = comp(e), en = G.nodes[e] || {};
+    if (en.kind === "ref") {
+      const tgt = (en.reaches && en.reaches.length) ? en.reaches : (en.targets || []);
+      h += `<tr><td class="code">→</td><td>${esc(en.dest.join(" / "))} <span class="sub">(drawn elsewhere)</span><br>${tgt.map(t =>
+        `<span class="link" data-${G.nodes[t] ? "pin" : "comp"}="${esc(t)}">${esc(t)}</span>`).join(" · ")}</td></tr>`;
+      continue;
+    }
+    if (en.kind === "shield") continue;
+    h += `<tr class="click" data-pin="${esc(e)}"><td class="code">${esc(e)}</td><td>${esc(ec ? ec.name : "")}</td></tr>`;
+  }
+  h += "</table>";
+  if (r.via.length) h += `<div class="h">Passes through</div><div class="card code" style="font-size:12px">${r.via.sort().map(v => `<span class="link" data-pin="${esc(v)}">${esc(v)}</span>`).join(" · ")}</div>`;
+  $("#insp").innerHTML = h;
+  bindInsp();
+  const onPage = n.at.find(a => a[0] === cur);
+  if (mode === "schem") { renderSchematic(n.connector || nid, nid); return; }
+  if (!stay || !onPage) showPage((n.at.find(a => pgs.includes(a[0])) || n.at[0])[0]);
+  else drawOverlay();
+}
+
+function selectComp(id) {
+  const c = G.components[id]; if (!c) return;
+  sel = { id, ends: [] }; hlEdges = new Set();
+  const rows = [], nbr = {};
+  for (const p of c.pins) {
+    const r = net(p);
+    r.edges.forEach(e => hlEdges.add(e));
+    sel.ends.push(...r.ends);
+    rows.push([p, r]);
+    for (const e of r.ends) {
+      const ec = comp(e); if (!ec || ec.id === id) continue;
+      (nbr[ec.id] ||= { comp: ec, links: [] }).links.push([p, e, colorsOf(r.edges).join("/")]);
+    }
+  }
+  let h = `<div class="card"><h2>${esc(c.id)}</h2><div class="name">${esc(c.name)} <span class="tag">${TYPE_LABEL[c.type]||c.type}</span></div>
+    <div class="kv">${c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
+    ${c.device && c.device.length > 1 ? `<div>connectors</div><div>${c.device.map(d => `<span class="link" data-comp="${esc(d)}">${esc(d)}</span>`).join(", ")}</div>` : ""}
+    ${c.see_page && c.see_page.length ? `<div>locator</div><div>see p. ${c.see_page.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>` : ""}
+    <div>on pages</div><div>${c.pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>
+    ${behaviourHTML(c)}
+    <svg id="graph"></svg>
+    <div class="h">Pins (${c.pins.length})</div><table>`;
+  for (const [p, r] of rows) {
+    const tgt = r.ends.map(e => `${esc(e)} <span class="sub">${esc(compName(e))}</span>`).slice(0, 4).join("<br>")
+      + (r.ends.length > 4 ? `<br><span class="sub">+${r.ends.length - 4} more</span>` : "");
+    h += `<tr class="click" data-pin="${esc(p)}"><td class="code">${esc(p.slice(p.lastIndexOf("-") + 1))}</td>
+      <td>${colorsOf(r.edges).map(chip).join(" ")}</td><td>${tgt || '<span class="sub">no wire found</span>'}</td></tr>`;
+  }
+  h += "</table>";
+  $("#insp").innerHTML = h;
+  bindInsp();
+  drawGraph(c, nbr);
+  const first = c.pages[0];
+  if (mode === "schem") { renderSchematic(id, null); return; }
+  if (!c.pages.includes(cur) && first) showPage(first); else drawOverlay();
+}
+
+function bindInsp() {
+  $("#insp").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
+  $("#insp").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
+  $("#insp").querySelectorAll("[data-page]").forEach(e => e.onclick = () => showPage(+e.dataset.page));
+}
+
+function behaviourHTML(c) {
+  const b = c.behavior; if (!b) return "";
+  const P = p => `<span class="link" data-pin="${esc(c.id + "-" + p)}">${esc(p)}${(G.nodes[c.id + "-" + p] || {}).func ? " " + esc(G.nodes[c.id + "-" + p].func) : ""}</span>`;
+  let h = `<div class="h">Behaviour</div><div class="card" style="font-size:12px">`;
+  if (b.kind === "relay") {
+    h += `Coil ${b.coil.map(P).join(" – ")}`;
+    const dr = Object.entries(b.coil_drivers || {}).map(([p, ds]) => ds.length ? `pin ${esc(p)} ← ${ds.slice(0, 3).map(d =>
+      `<span class="link" data-pin="${esc(d)}">${esc(d)}${(G.nodes[d] || {}).func ? " " + esc(G.nodes[d].func) : ""}</span>`).join(", ")}${ds.length > 3 ? " …" : ""}` : "").filter(Boolean);
+    if (dr.length) h += `<br><span class="sub">driven by</span> ${dr.join("; ")}`;
+    for (const sw of b.switches) {
+      if (sw.no.length) h += `<br>${P(sw.common)} → ${sw.no.map(P).join(", ")} <span class="sub">closes when energised</span>`;
+      if (sw.nc.length) h += `<br>${P(sw.common)} → ${sw.nc.map(P).join(", ")} <span class="sub">closed at rest, opens when energised</span>`;
+    }
+    const en = energised(c.id);
+    if (en !== null) h += `<br><b>${en ? "Energised" : "Not energised"}</b> in ${esc(STATE)}`;
+  } else if (b.positions) {
+    h += `<table><tr><td class="sub">position</td><td class="sub">closed</td></tr>`;
+    for (const pos of b.positions)
+      h += `<tr${STATE && KEYPOS[STATE] === pos.name ? ' style="background:var(--accent-soft)"' : ""}><td class="code">${esc(pos.name)}</td><td>${pos.closed.length ? pos.closed.map(([a, z]) => `${P(a)} → ${P(z)}`).join("<br>") : '<span class="sub">open</span>'}</td></tr>`;
+    h += `</table><div class="sub" style="margin-top:4px">${esc(b.positions_source || "")}</div>`;
+  } else {
+    for (const sw of b.switches) h += `${P(sw.common)} ⇄ ${[...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])].map(P).join(", ")}<br>`;
+  }
+  return h + "</div>";
+}
+const TYPE_COLOR = { part:"#1c7ed6", fuse:"#f08c00", relay:"#ae3ec9", jb:"#868e96", joint:"#868e96", junction:"#20c997", ground:"#495057" };
+function drawGraph(c, nbr) {
+  const svgEl = $("#graph"); if (!svgEl || !window.d3) { if (svgEl) svgEl.remove(); return; }
+  const W = svgEl.clientWidth || 380, H = 300;
+  const ids = Object.keys(nbr).slice(0, 40);
+  const nodes = [{ id: c.id, c, fx: W / 2, fy: H / 2 }, ...ids.map(id => ({ id, c: nbr[id].comp }))];
+  const links = ids.map(id => ({ source: c.id, target: id, n: nbr[id].links.length }));
+  const svg = d3.select(svgEl).attr("viewBox", `0 0 ${W} ${H}`);
+  const l = svg.append("g").selectAll("line").data(links).join("line").attr("class", "gl")
+    .attr("stroke-width", d => Math.min(1 + d.n, 6));
+  const g = svg.append("g").selectAll("g").data(nodes).join("g").style("cursor", "pointer")
+    .on("click", (e, d) => d.id !== c.id && selectComp(d.id));
+  g.append("circle").attr("r", d => d.id === c.id ? 9 : 6).attr("fill", d => TYPE_COLOR[d.c.type] || "#888");
+  g.append("text").attr("x", 9).attr("y", 3).text(d => d.id === c.id ? d.id : `${d.id} ${(d.c.name || "").slice(0, 22)}`);
+  d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).id(d => d.id).distance(95))
+    .force("charge", d3.forceManyBody().strength(-160))
+    .force("x", d3.forceX(W / 2).strength(.04)).force("y", d3.forceY(H / 2).strength(.08))
+    .on("tick", () => {
+      nodes.forEach(n => { n.x = Math.max(8, Math.min(W - 110, n.x)); n.y = Math.max(10, Math.min(H - 10, n.y)); });
+      l.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+      g.attr("transform", d => `translate(${d.x},${d.y})`);
+    });
+}
+
+// ------------------------------------------------------------------ schematic (node view)
+let mode = "page", schemRoot = null, schemPin = null;
+const nav = { stack: [], i: -1 };
+function navKey(c, p) { return c + "|" + (p || ""); }
+function navPush(c, p) {
+  if (nav.i >= 0 && navKey(...nav.stack[nav.i]) === navKey(c, p)) return;
+  nav.stack = nav.stack.slice(0, nav.i + 1);
+  nav.stack.push([c, p || null]); nav.i = nav.stack.length - 1;
+  const q = new URLSearchParams({ view: "schem", comp: c }); if (p) q.set("pin", p);
+  try { history.pushState({ schem: [c, p || null], i: nav.i }, "", "?" + q); } catch (e) {}
+}
+function navGo(i) {
+  if (i < 0 || i >= nav.stack.length) return;
+  nav.i = i; const [c, p] = nav.stack[i];
+  renderSchematic(c, p, { push: false });
+  try { history.replaceState({ schem: [c, p], i }, "", "?" + new URLSearchParams(p ? { view: "schem", comp: c, pin: p } : { view: "schem", comp: c })); } catch (e) {}
+}
+window.addEventListener("popstate", ev => {
+  const st = ev.state;
+  if (st && st.schem) {
+    if (mode !== "schem") setMode("schem", true);
+    nav.i = Math.max(0, Math.min(st.i ?? nav.i, nav.stack.length - 1));
+    renderSchematic(st.schem[0], st.schem[1], { push: false });
+  }
+});
+function crumbLabel([c, p]) {
+  if (!p) return c;
+  const n = G.nodes[p] || {};
+  return p + (n.func ? " " + n.func : "");
+}
+const SHOW_THROUGH = new Set(["jb", "joint", "junction"]);
+function setMode(m, fromHistory) {
+  mode = m;
+  $("#mPage").classList.toggle("on", m === "page"); $("#mSchem").classList.toggle("on", m === "schem");
+  $("#scroll").style.display = m === "page" ? "" : "none";
+  $("#schem").classList.toggle("on", m === "schem");
+  $("#pageTools").style.display = m === "page" ? "" : "none";
+  $("#schemTools").style.display = m === "schem" ? "" : "none";
+  if (m === "schem") {
+    // follow the current selection, not whatever the schematic showed last
+    const selComp = sel && (G.components[sel.id] ? sel.id : (G.nodes[sel.id] || {}).connector);
+    const root = selComp || schemRoot;
+    if (fromHistory) return;
+    if (root) renderSchematic(root, selComp ? (G.nodes[sel.id] && !G.components[sel.id] ? sel.id : null) : schemPin);
+    else $("#schem").innerHTML = '<div class="empty">Pick a component or pin to build its schematic.</div>';
+  } else drawOverlay();
+}
+$("#mPage").onclick = () => setMode("page");
+$("#mSchem").onclick = () => setMode("schem");
+$("#depth").onchange = $("#allpins").onchange = () => schemRoot && renderSchematic(schemRoot, schemPin);
+
+const isGround = nid => nid === "GND" || (G.nodes[nid] || {}).kind === "ground";
+const shown = nid => { const n = G.nodes[nid] || {}; return n.kind === "pin" && SHOW_THROUGH.has(n.ctype); };
+
+/* Tree of what one pin reaches: displayed nodes are the start pin, in-line connector pins and the
+   device pins/grounds it ends at. Splices, page-edge stubs and hubs are folded into the wire. */
+function pinTree(start) {
+  const par = new Map([[start, null]]), q = [start], ends = [];
+  while (q.length) {
+    const c = q.shift();
+    for (const [nx, ei] of adj[c] || []) {
+      if (!edgeOK(ei) || par.has(nx)) continue;
+      par.set(nx, [c, ei]);
+      if (isStop(nx)) ends.push(nx); else q.push(nx);
+    }
+  }
+  const grounds = ends.filter(isGround);
+  const root = { id: start, kids: new Map() };
+  if (grounds.length) {
+    // ground net: one leaf listing the ground points instead of the whole bonded network
+    const colors = new Set(), pages = new Set();
+    for (const [, v] of par) if (v) { const e = G.edges[v[1]]; if (e.color) colors.add(e.color); pages.add(e.page); }
+    const first = new Set(), firstPg = new Set();
+    for (const [nx, ei] of adj[start] || []) { if (!edgeOK(ei)) continue; const e = G.edges[ei]; if (e.color) first.add(e.color); firstPg.add(e.page); }
+    root.kids.set("GND", { id: "GND", grounds: grounds.sort(), others: ends.length - grounds.length,
+      kids: new Map(), colors: first.size ? first : colors, pages: firstPg });
+    return root;
+  }
+  const connOf = nid => (G.nodes[nid] || {}).connector;
+  const pinOf = nid => nid.slice(nid.lastIndexOf("-") + 1);
+  const condOf = ei => (G.edges[ei].cond || []);
+  for (const end of ends) {
+    const path = []; let c = end;           // [node, edge-into-node] from start to end
+    while (par.get(c)) { const [p, ei] = par.get(c); path.push([c, ei]); c = p; }
+    path.reverse();
+    const steps = []; let colors = new Set(), pages = new Set(), exit = null, conds = new Map(), shieldId = null;
+    for (const [nid, ei] of path) {
+      const e = G.edges[ei];
+      const internal = e.kind !== "wire";
+      if (!internal && e.color) colors.add(e.color);
+      pages.add(e.page);
+      for (const [f, v] of condOf(ei)) conds.set(f, v);
+      if (e.shield) shieldId = e.shield;
+      if (nid !== end && !shown(nid)) continue;
+      const last = steps[steps.length - 1];
+      const prevConn = last ? connOf(last.id) : connOf(start);
+      if (nid !== end && prevConn && connOf(nid) === prevConn && (!last || SHOW_THROUGH.has((G.nodes[last.id] || {}).ctype))) {
+        exit = pinOf(nid);                  // hop inside one junction connector / J/B: fold it
+        continue;
+      }
+      steps.push({ id: nid, colors, pages, exit, conds, shield: shieldId });
+      colors = new Set(); pages = new Set(); exit = null; conds = new Map(); shieldId = null;
+    }
+    let node = root;
+    for (const step of steps) {
+      if (!node.kids.has(step.id)) node.kids.set(step.id, { id: step.id, kids: new Map(), colors: new Set(), pages: new Set(), exit: step.exit, conds: step.conds, shield: step.shield });
+      const k = node.kids.get(step.id);
+      step.colors.forEach(x => k.colors.add(x)); step.pages.forEach(x => k.pages.add(x));
+      node = k;
+    }
+  }
+  return root;
+}
+
+/* Follow through a small device (switch, sensor, fuse, solenoid...) to what its other pins reach. */
+function addThrough(node, budget, seenComps) {
+  for (const k of node.kids.values()) addThrough(k, budget, seenComps);
+  if (node.kids.size || budget <= 0 || isGround(node.id)) return;
+  const n = G.nodes[node.id]; if (!n || n.kind !== "pin" || SHOW_THROUGH.has(n.ctype)) return;
+  const c = G.components[n.connector];
+  if (!c || seenComps.has(c.id) || (c.pins.length > 6 && !c.behavior) || c.type === "ground") return;
+  if (net(node.id).ends.length > 2) return;     // shared bus (CAN, power feed): not a point-to-point chain
+  const seen2 = new Set(seenComps); seen2.add(c.id);
+  node.thru = [];
+  for (const o of throughPins(c.id, node.id)) {
+    if (!o.active) continue;
+    const t = pinTree(o.pin);
+    t.note = o.note;
+    if (!t.kids.size && !o.note) continue;
+    addThrough(t, budget - 1, seen2);
+    node.thru.push(t);
+  }
+}
+
+const COLW = 240, BW = 168, BH = 36, VG = 10;
+function layout(node, depth, y0) {
+  // returns height used; sets node.x/node.y
+  node.x = depth * COLW;
+  const kids = [...node.kids.values()], thru = node.thru || [];
+  let y = y0;
+  const order = node.thruFirst ? [...thru, ...kids] : [...kids, ...thru];
+  for (const k of order) y += layout(k, depth + 1, y);
+  const used = Math.max(y - y0, BH + VG);
+  const firstKid = order[0];
+  node.y = firstKid ? firstKid.y : y0;
+  return used;
+}
+function wirePath(a, b) {
+  const x1 = a.x + BW, y1 = a.y + BH / 2, x2 = b.x, y2 = b.y + BH / 2, mx = x1 + (x2 - x1) * .45;
+  return `M${x1} ${y1}H${mx}V${y2}H${x2}`;
+}
+function wireStroke(colors) {
+  const c = [...colors][0] || ""; const [a] = c.split("-");
+  return WIRE[a] || "#999";
+}
+function boxSVG(node, role) {
+  const n = G.nodes[node.id] || {}, c = comp(node.id);
+  const g = isGround(node.id);
+  const rn = G.nodes[node.id] || {};
+  if (rn.kind === "ref") {
+    const tgt = (rn.reaches && rn.reaches.length ? rn.reaches : rn.targets || [])[0];
+    return `<g class="sn ${tgt ? "dev" : "conn"}" data-node="${esc(tgt || "")}">
+      <rect x="${node.x}" y="${node.y}" width="${BW}" height="${BH}" rx="5" style="stroke-dasharray:2 2"/>
+      <text x="${node.x + 8}" y="${node.y + 15}" class="pinid">→ ${esc(tgt || "drawn elsewhere")}</text>
+      <text x="${node.x + 8}" y="${node.y + 28}" class="nm">${esc(rn.dest.join(" / ").slice(0, 30))}</text></g>`;
+  }
+  if (rn.kind === "shield") return "";
+  if (node.grounds) {
+    const cx = node.x + 14, cy = node.y + BH / 2;
+    const codes = node.grounds.map(x => x.replace("GND:", "")).join(", ");
+    const locs = [...new Set(node.grounds.map(x => (G.components[x] || {}).location).filter(Boolean))];
+    return `<g class="sn gnd"><title>${esc(locs.join("\n"))}${node.others ? `\n+${node.others} other devices bonded to this ground` : ""}</title>
+      <line x1="${node.x}" y1="${cy}" x2="${cx}" y2="${cy}"/><line x1="${cx}" y1="${cy - 9}" x2="${cx}" y2="${cy + 9}"/>
+      <line x1="${cx + 4}" y1="${cy - 6}" x2="${cx + 4}" y2="${cy + 6}"/><line x1="${cx + 8}" y1="${cy - 3}" x2="${cx + 8}" y2="${cy + 3}"/>
+      <text x="${cx + 14}" y="${cy - 2}" class="pinid">Ground ${esc(codes.length > 24 ? codes.slice(0, 23) + "…" : codes)}</text>
+      <text x="${cx + 14}" y="${cy + 11}" class="nm">${esc(locs[0] || "")}${locs.length > 1 ? ` +${locs.length - 1}` : ""}</text></g>`;
+  }
+  if (g) {
+    const cx = node.x + 14, cy = node.y + BH / 2;
+    return `<g class="sn gnd"><line x1="${node.x}" y1="${cy}" x2="${cx}" y2="${cy}"/><line x1="${cx}" y1="${cy - 9}" x2="${cx}" y2="${cy + 9}"/>
+      <line x1="${cx + 4}" y1="${cy - 6}" x2="${cx + 4}" y2="${cy + 6}"/><line x1="${cx + 8}" y1="${cy - 3}" x2="${cx + 8}" y2="${cy + 3}"/>
+      <text x="${cx + 14}" y="${cy - 2}" class="pinid">${esc(node.id.replace("GND:", "GND "))}</text>
+      <text x="${cx + 14}" y="${cy + 11}" class="nm">${esc((c && c.location) || "ground")}</text></g>`;
+  }
+  const isConn = SHOW_THROUGH.has(n.ctype);
+  const cls = role.startsWith("root") ? role : isConn ? "conn" : "dev";
+  const pin = node.id.slice(node.id.lastIndexOf("-") + 1);
+  const code = node.id.slice(0, node.id.lastIndexOf("-"));
+  const name = isConn ? (c ? c.name : "") : (c ? c.name : "");
+  const short = name.length > 30 ? name.slice(0, 29) + "…" : name;
+  return `<g class="sn ${cls}" data-node="${esc(node.id)}">
+    <rect x="${node.x}" y="${node.y}" width="${BW}" height="${BH}" rx="5"/>
+    <text x="${node.x + 8}" y="${node.y + 15}"><tspan class="pinid">${esc(code)}</tspan><tspan class="pinid" dx="1">-${esc(pin)}</tspan>${n.func ? `<tspan class="fn" dx="6">${esc(n.func)}</tspan>` : ""}</text>
+    <text x="${node.x + 8}" y="${node.y + 28}" class="nm">${esc(short)}</text></g>`;
+}
+function drawTree(node, role, out) {
+  out.boxes.push(boxSVG(node, role));
+  for (const k of node.kids.values()) {
+    const d = wirePath(node, k), col = wireStroke(k.colors);
+    out.wires.push(`<path class="sw-out" d="${d}"/><path class="sw-in" d="${d}" stroke="${col}"/>`);
+    const lx = node.x + BW + 8, ly = k.y + BH / 2 - 5;
+    const pgs = [...k.pages].sort((a, b) => a - b);
+    const lab = (k.exit ? `⇢${k.exit} ` : "") + [...k.colors].join("/") + (k.shield ? " ⌁shielded" : "");
+    out.wires.push(`<text class="wl" x="${lx + (k.y === node.y ? 0 : (COLW - BW) * .45 + 4)}" y="${ly}">${esc(lab)}</text>`);
+    if (k.conds && k.conds.size) {
+      const short = f => f === "Automatic transmission (A/T)" ? "" : f.replace(/ System$/, "").replace(/ Assembly$/, "");
+      const txt = [...k.conds].map(([f, v]) => f === "Automatic transmission (A/T)" ? (v ? "A/T" : "M/T") : (v ? "w/ " : "w/o ") + short(f)).join(", ");
+      out.wires.push(`<text class="wl cond" x="${lx + (k.y === node.y ? 0 : (COLW - BW) * .45 + 4)}" y="${ly + 30}" style="fill:var(--accent)">${esc(txt.length > 34 ? txt.slice(0, 33) + "…" : txt)}<title>${esc(txt)}</title></text>`);
+    }
+    out.wires.push(pgs.slice(0, 3).map((p, i) => `<text class="wl pg" data-page="${p}" data-pin="${esc(k.id)}" x="${lx + (k.y === node.y ? 0 : (COLW - BW) * .45 + 4) + i * 24}" y="${ly + 19}">p${p}</text>`).join(""));
+    drawTree(k, "kid", out);
+  }
+  for (const t of node.thru || []) {
+    out.wires.push(`<path class="sw-thru" d="${wirePath(node, t)}"/>`);
+    if (t.note) out.wires.push(`<text class="wl cond" x="${node.x + BW + (t.y === node.y ? 4 : (COLW - BW) * .45 + 4)}" y="${t.y + BH / 2 - 5}" style="fill:var(--sel)">${esc(t.note)}</text>`);
+    drawTree(t, "thru", out);
+  }
+}
+
+function renderSchematic(compId, focusPin, opts = {}) {
+  const c = G.components[compId]; if (!c) return;
+  if (opts.push !== false) navPush(compId, focusPin);
+  schemRoot = compId; schemPin = focusPin;
+  const budget = +$("#depth").value;
+  let pins = c.pins;
+  const showAll = $("#allpins").checked || !focusPin || c.pins.length <= 8;   // small devices: show every pin
+  if (focusPin && !showAll) pins = [focusPin];
+  else if (focusPin) pins = [focusPin, ...c.pins.filter(p => p !== focusPin)];
+  const rows = [], placed = new Set();
+  for (const p of pins) {
+    if (placed.has(p)) continue;
+    const t = pinTree(p);
+    addThrough(t, budget, new Set([compId]));
+    if (c.behavior && p === focusPin) {
+      // inside a relay / switch: where this pin connects, and in which state
+      t.thru = []; t.thruFirst = true;
+      for (const o of throughPins(compId, p)) {
+        if (!o.active) continue;
+        const sub = pinTree(o.pin);
+        sub.note = o.note;
+        addThrough(sub, budget - 1, new Set([compId]));
+        t.thru.push(sub);
+        placed.add(o.pin);
+      }
+    }
+    placed.add(p);
+    rows.push(t);
+  }
+  let y = 0, maxDepth = 1;
+  const out = { wires: [], boxes: [] }, seps = [];
+  const depthOf = (n, d) => Math.max(d, ...[...n.kids.values()].map(k => depthOf(k, d + 1)), ...(n.thru || []).map(t => depthOf(t, d + 1)));
+  for (const t of rows) {
+    const h = layout(t, 0, y);
+    maxDepth = Math.max(maxDepth, depthOf(t, 0));
+    drawTree(t, t.id === focusPin && pins.length > 1 ? "root focus" : "root", out);
+    if (!t.kids.size) out.boxes.push(`<text class="wl" x="${BW + 12}" y="${t.y + BH / 2 + 3}">no wire found</text>`);
+    y += h + 14;
+    seps.push(`<line class="rowsep" x1="0" x2="${(maxDepth + 1) * COLW}" y1="${y - 8}" y2="${y - 8}"/>`);
+  }
+  const W = (maxDepth + 1) * COLW + 60;
+  const tracedPages = new Set();
+  const walk = n => { (n.pages || []).forEach(p => tracedPages.add(p)); n.kids.forEach(walk); (n.thru || []).forEach(walk); };
+  rows.forEach(walk);
+  const crumbs = nav.stack.map((e, i) => i === nav.i
+      ? `<span class="crumb here">${esc(crumbLabel(e))}</span>`
+      : `<span class="crumb" data-nav="${i}">${esc(crumbLabel(e))}</span>`)
+    .slice(Math.max(0, nav.i - 6), nav.i + 4).join('<span class="sep">›</span>');
+  const nOpts = Object.keys(OPT).length;
+  const others = c.device && c.device.length > 1 ? ` · also ${c.device.filter(d => d !== c.id).join(", ")}` : "";
+  $("#schem").innerHTML = `<div id="crumbs"><button class="nav" id="navBack" ${nav.i <= 0 ? "disabled" : ""}>← Back</button>
+    <button class="nav" id="navFwd" ${nav.i >= nav.stack.length - 1 ? "disabled" : ""}>→</button> ${crumbs}</div>
+    <h3>${esc(c.id)} <span style="font-family:inherit;font-weight:400">${esc(c.name)}</span></h3>
+    <div class="lead">${pins.length === 1 ? `pin ${esc(focusPin)} · ` : `${pins.length} pins${focusPin ? ` (arrived at ${esc(focusPin)})` : ""} · `}traced across ${tracedPages.size} page${tracedPages.size === 1 ? "" : "s"}${esc(others)}${nOpts ? ` · filtered to your ${nOpts} vehicle option${nOpts > 1 ? "s" : ""}` : ""}.
+    Dashed boxes are in-line connectors, dashed grey lines go <i>through</i> a device to its other pins. Click a device to re-centre on it, or a page number to see the drawing.</div>
+    <svg width="${W}" height="${y}" viewBox="0 0 ${W} ${y}">${seps.join("")}${out.wires.join("")}${out.boxes.join("")}</svg>`;
+  $("#navBack").onclick = () => navGo(nav.i - 1);
+  $("#navFwd").onclick = () => navGo(nav.i + 1);
+  $("#schem").querySelectorAll("[data-nav]").forEach(el => el.onclick = () => navGo(+el.dataset.nav));
+  $("#schem").scrollTop = 0;
+  $("#schem").querySelectorAll(".sn.dev").forEach(g => g.onclick = () => {
+    const nid = g.dataset.node, cc = (G.nodes[nid] || {}).connector;
+    if (cc) { $("#allpins").checked = false; selectPin(nid); }
+    else if (G.components[nid]) { $("#allpins").checked = false; selectComp(nid); }
+  });
+  $("#schem").querySelectorAll(".sn.conn").forEach(g => g.onclick = () => { setMode("page"); selectPin(g.dataset.node); });
+  $("#schem").querySelectorAll(".wl.pg").forEach(t => t.onclick = () => { setMode("page"); selectPin(t.dataset.pin); showPage(+t.dataset.page, false); });
+}
+
+// ------------------------------------------------------------------ left panel: search + systems
+function renderSystems() {
+  const bySys = {};
+  for (const p of pages) (bySys[G.pages[p].system || "Other"] ||= []).push(p);
+  let h = `<div class="h">Systems</div>`;
+  for (const [s, ps] of Object.entries(bySys).sort()) {
+    h += `<details><summary>${esc(s)} <span class="sub">(${ps.length})</span></summary><div class="pages">
+      ${ps.map(p => `<span class="pg" data-p="${p}">${p}</span>`).join("")}</div></details>`;
+  }
+  $("#left").innerHTML = h;
+  $("#left").querySelectorAll(".pg").forEach(b => b.onclick = () => showPage(+b.dataset.p));
+}
+function search(q) {
+  q = q.trim().toLowerCase();
+  if (!q) return renderSystems();
+  const toks = q.split(/\s+/);
+  const match = s => toks.every(t => s.includes(t));
+  const comps = Object.values(G.components)
+    .filter(c => match(`${c.id} ${c.name} ${c.type} ${c.location || ""}`.toLowerCase()))
+    .sort((a, b) => (a.id.toLowerCase() === q ? -1 : 0) - (b.id.toLowerCase() === q ? -1 : 0) || a.id.localeCompare(b.id, undefined, { numeric: true }))
+    .slice(0, 80);
+  const pins = q.includes("-") ? Object.keys(G.nodes).filter(k => k.toLowerCase().startsWith(q)).slice(0, 30) : [];
+  let h = `<div class="h">Components (${comps.length})</div>`;
+  for (const c of comps) h += `<div class="item" data-comp="${esc(c.id)}"><span class="code">${esc(c.id)}</span><span class="sub">${esc(c.name)}</span></div>`;
+  if (pins.length) {
+    h += `<div class="h">Pins</div>`;
+    for (const p of pins) h += `<div class="item" data-pin="${esc(p)}"><span class="code">${esc(p)}</span><span class="sub">${esc(compName(p))}</span></div>`;
+  }
+  $("#left").innerHTML = h;
+  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => {
+    $("#left").querySelectorAll(".item").forEach(x => x.classList.remove("on")); e.classList.add("on"); selectComp(e.dataset.comp);
+  });
+  $("#left").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
+}
+$("#q").addEventListener("input", e => search(e.target.value));
+$("#q").addEventListener("keydown", e => {
+  if (e.key === "Enter") { const f = $("#left [data-comp], #left [data-pin]"); if (f) f.click(); }
+});
+$("#prev").onclick = () => { const i = pages.indexOf(cur); if (i > 0) showPage(pages[i - 1]); };
+$("#next").onclick = () => { const i = pages.indexOf(cur); if (i < pages.length - 1) showPage(pages[i + 1]); };
+$("#zin").onclick = () => { zoom = Math.min(zoom * 1.2, 4); showPage(cur, true); };
+$("#zout").onclick = () => { zoom = Math.max(zoom / 1.2, .6); showPage(cur, true); };
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  if (mode === "page" && (e.key === "ArrowLeft" || e.key === "[")) $("#prev").click();
+  if (mode === "page" && (e.key === "ArrowRight" || e.key === "]")) $("#next").click();
+  if (e.key === "/") { e.preventDefault(); $("#q").focus(); }
+  if (mode === "schem" && (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft"))) { e.preventDefault(); navGo(nav.i - 1); }
+});
+
+// ------------------------------------------------------------------ boot
+fetch("/graph.json").then(r => r.json()).then(g => {
+  G = g;
+  G.edges.forEach((e, i) => {
+    (adj[e.a] ||= []).push([e.b, i]); (adj[e.b] ||= []).push([e.a, i]);
+    (pageEdges[e.page] ||= []).push(i);
+  });
+  for (const [nid, n] of Object.entries(G.nodes)) for (const [p] of n.at) (pageNodes[p] ||= new Set()).add(nid);
+  for (const p in pageNodes) pageNodes[p] = [...pageNodes[p]];
+  pages = Object.keys(G.pages).map(Number).sort((a, b) => a - b);
+  const pins = Object.values(G.nodes).filter(n => n.kind === "pin").length;
+  $("#stats").textContent = `${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
+  renderSystems();
+  renderOpts();
+  if (Object.keys(OPT).length) { $("#optsBtn").classList.add("active"); $("#optsBtn").textContent = `Vehicle options (${Object.keys(OPT).length})`; }
+  const want = new URLSearchParams(location.search);
+  if (want.get("view") === "schem") setMode("schem");
+  if (want.get("comp")) selectComp(want.get("comp"));
+  else if (want.get("pin")) selectPin(want.get("pin"));
+  else showPage(+(want.get("page") || pages[0]));
+});
+</script>
+</body>
+</html>

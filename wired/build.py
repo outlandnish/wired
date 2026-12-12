@@ -1,0 +1,586 @@
+"""Build a whole-vehicle wiring graph from an EWD PDF.
+
+    wired build manual.pdf out_dir/
+
+Writes out_dir/graph.json (and edges.csv / nodes.csv for spreadsheets or other tools).
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import sys
+import time
+from collections import Counter, defaultdict
+
+import pymupdf as fitz
+
+from .extract import extract_page, UF
+
+RE_CODE = re.compile(r"^[A-Za-z]{1,2}\d{1,3}$")
+
+
+# ------------------------------------------------------------------ legends
+SECTION_KEYS = {
+    "Parts Location": "part",
+    "Relay Blocks": "relay_block",
+    "Junction Block and Wire Harness Connector": "jb",
+    "Connector Joining Wire Harness and Wire Harness": "joint",
+    "Ground Points": "ground",
+}
+
+
+def parse_legend(page):
+    """Returns {section: [{code, letter, see, desc}]} from a ': Parts Location' style page."""
+    words = page.get_text("words")
+    lines = defaultdict(list)
+    for x0, y0, x1, y1, w, *_ in words:
+        lines[round((y0 + y1) / 2 / 2)].append((x0, w))
+    out = defaultdict(list)
+    section = None
+    for key in sorted(lines):
+        toks = sorted(lines[key])
+        text = " ".join(t for _, t in toks)
+        hit = next((v for k, v in SECTION_KEYS.items() if text.startswith(": " + k)), None)
+        if hit:
+            section = hit
+            continue
+        if section is None or text.startswith("Code"):
+            continue
+        if section == "part":
+            # rows hold up to three "code [letter] page[, page]" groups
+            i = 0
+            while i < len(toks):
+                x, t = toks[i]
+                if RE_CODE.match(t):
+                    letter, see = "", []
+                    j = i + 1
+                    if j < len(toks) and re.fullmatch(r"[A-Z]", toks[j][1]):
+                        letter = toks[j][1]; j += 1
+                    while j < len(toks) and re.fullmatch(r"\d+,?", toks[j][1]):
+                        see.append(toks[j][1].rstrip(",")); j += 1
+                    out["part"].append({"code": t, "letter": letter, "see": see})
+                    i = j
+                else:
+                    i += 1
+        else:
+            code = [t for x, t in toks if x < 76]
+            see = [t.rstrip(",") for x, t in toks if 76 <= x < 145]
+            desc = " ".join(t for x, t in toks if x >= 145)
+            if code:
+                out[section].append({"code": code[0], "see": see, "desc": desc})
+    return out
+
+
+# ------------------------------------------------------------------ systems from TOC
+def systems_by_page(doc):
+    toc = doc.get_toc()
+    sys_starts = sorted((p, t) for lvl, t, p in toc if lvl == 3)
+    sec = [(p, t) for lvl, t, p in toc if lvl == 2]
+    circuits_end = min([p for p, t in sec if p > 50] or [doc.page_count + 1])
+    by_start = defaultdict(list)
+    for p, t in sys_starts:
+        by_start[p].append(t.strip())
+    starts = sorted(by_start)
+    out = {}
+    for i, s in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else circuits_end
+        for p in range(s, end):
+            out[p] = " / ".join(by_start[s])
+    return out, circuits_end
+
+
+# ------------------------------------------------------------------ build
+def tag_condition(text: str):
+    """Option text -> (feature, present).  'w/o Smart Entry & Start System' -> ('Smart Entry & Start System', False)"""
+    t = re.sub(r"\s+", " ", text).strip()
+    if t == "Manual A/C":
+        return ("Automatic A/C", False)
+    if t in ("A/T", "M/T"):
+        return ("Automatic transmission (A/T)", t == "A/T")
+    if t in ("LHD", "RHD"):
+        return ("Left-hand drive", t == "LHD")
+    for pre, val in (("w/o ", False), ("w/ ", True), ("Except ", False)):
+        if t.startswith(pre):
+            return (t[len(pre):].strip(), val)
+    return (t, True)
+
+
+def classify(conn: str, ctype_hint: str) -> str:
+    if conn.startswith("FUSE:"):
+        return "fuse"
+    if conn.startswith("RELAY:"):
+        return "relay"
+    if conn.startswith("GND:"):
+        return "ground"
+    if re.fullmatch(r"\d{1,2}[A-Z]", conn):
+        return "jb"
+    if re.fullmatch(r"[A-Z]{2}\d{1,2}", conn):
+        return "joint"
+    return ctype_hint or "part"
+
+
+def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None, log=print):
+    t0 = time.time()
+    doc = fitz.open(pdf_path)
+    sysmap, circuits_end = systems_by_page(doc)
+    last = last or circuits_end - 1
+
+    pages, legends = {}, defaultdict(dict)
+    for pn in range(first, last + 1):
+        page = doc[pn - 1]
+        txt = page.get_text()
+        if ": Parts Location" in txt or ": Ground Points" in txt:
+            for sec, rows in parse_legend(page).items():
+                for r in rows:
+                    legends[sec].setdefault(r["code"] + ("(" + r.get("letter", "") + ")" if r.get("letter") else ""), r)
+            continue
+        if len(txt) < 60:
+            continue
+        pages[pn] = extract_page(page, pn)
+    log(f"extracted {len(pages)} circuit pages in {time.time() - t0:.1f}s")
+
+    # ---- contract off-page stubs: right edge of page n  <->  left edge of page n+1
+    uf = UF()
+    stubs = defaultdict(list)
+    for pn, r in pages.items():
+        for t in r["terminals"]:
+            if t["kind"] == "offpage":
+                stubs[(pn, t["extra"]["side"])].append(t)
+    stub_color = {}
+    for pn, r in pages.items():
+        for w in r["wires"]:
+            for end in (w["a"], w["b"]):
+                if w["color"] and (":L" in end or ":R" in end):
+                    stub_color[end] = w["color"]
+    matched = 0
+    for (pn, side), lst in stubs.items():
+        if side != "R" or (pn + 1, "L") not in stubs:
+            continue
+        for t in lst:
+            cands = [u for u in stubs[(pn + 1, "L")] if abs(u["extra"]["y"] - t["extra"]["y"]) <= 2.5
+                     and _colors_agree(stub_color.get(t["id"]), stub_color.get(u["id"]))]
+            if cands:
+                u = min(cands, key=lambda u: abs(u["extra"]["y"] - t["extra"]["y"]))
+                uf.u(t["id"], u["id"])
+                matched += 1
+    # the same fuse/relay is sometimes read as a plain part on one page: unify names
+    typed = set()
+    for r in pages.values():
+        for t in r["terminals"]:
+            if t["connector"].startswith(("FUSE:", "RELAY:")):
+                typed.add(t["connector"])
+    alias = {}
+    part_pins = defaultdict(set)
+    for r in pages.values():
+        for t in r["terminals"]:
+            if t["connector"].startswith("PART:"):
+                part_pins[t["connector"]].add(t["pin"])
+    for c, pins_seen in part_pins.items():
+        name = c[5:]
+        cands = [pre + name for pre in ("FUSE:", "RELAY:") if pre + name in typed]
+        if len(cands) == 2:
+            # both a fuse and a relay share the name (INJ, ETCS, HEATER...): a two-terminal part is the fuse
+            cands = [cands[0]] if pins_seen <= {"1", "2"} else [cands[1]]
+        if cands:
+            alias[c] = cands[0]
+    for r in pages.values():
+        for t in r["terminals"]:
+            if t["connector"] in alias:
+                new = alias[t["connector"]]
+                t["id"] = t["id"].replace(t["connector"], new, 1)
+                t["connector"] = new
+        for w in r["wires"]:
+            for k in ("a", "b"):
+                for old, new in alias.items():
+                    if w[k].startswith(old + "-"):
+                        w[k] = new + w[k][len(old):]
+    canon = lambda i: uf.f(i) if i in uf.p else i
+    log(f"joined {matched} off-page continuations")
+
+    # ---- nodes
+    nodes = {}
+    for pn, r in pages.items():
+        for t in r["terminals"]:
+            nid = canon(t["id"])
+            n = nodes.setdefault(nid, {"id": nid, "kind": t["kind"], "connector": t["connector"],
+                                       "pin": t["pin"], "at": []})
+            n["at"].append([pn, round(t["xy"][0], 1), round(t["xy"][1], 1)])
+            if t["kind"] == "pin" and t["extra"].get("ctype"):
+                n["ctype"] = t["extra"]["ctype"]
+            if t["extra"].get("func"):
+                n.setdefault("_funcs", Counter())[t["extra"]["func"]] += 1
+            if t["kind"] == "offpage":
+                n["kind"] = "offpage"
+            if t["kind"] == "ref":
+                n["dest"] = t["extra"]["dest"]
+
+    # ---- option legends: page first, then anything else in the same system, then nearby pages
+    sys_legend = defaultdict(dict)
+    for pn, r in pages.items():
+        for k, v in r.get("variants", {}).items():
+            sys_legend[sysmap.get(pn, "")].setdefault(k, v)
+
+    def resolve(tag, pn):
+        if not tag.startswith("*"):
+            return tag
+        r = pages[pn]
+        if tag in r.get("variants", {}):
+            return r["variants"][tag]
+        if tag in sys_legend.get(sysmap.get(pn, ""), {}):
+            return sys_legend[sysmap[pn]][tag]
+        for d in range(1, 8):
+            for q in (pn - d, pn + d):
+                if q in pages and tag in pages[q].get("variants", {}):
+                    return pages[q]["variants"][tag]
+        return None
+
+    features = defaultdict(set)
+    unresolved_tags = Counter()
+    shields = {}
+
+    # whole-page variants: "Starting (w/o Smart Entry & Start System)", "Air Conditioning (Manual A/C)"
+    def page_conditions(pn):
+        conds = {}
+        for title in sysmap.get(pn, "").split(" / "):
+            for opt in re.findall(r"\(([^()]*)\)", title):
+                if not re.match(r"(w/o? |Except |Manual A/C|Automatic A/C|A/T$|M/T$)", opt.strip()):
+                    continue
+                f, v = tag_condition(opt)
+                if conds.get(f, v) != v:
+                    conds[f] = None          # page serves both variants: no page-level condition
+                else:
+                    conds[f] = v
+        return [[f, v] for f, v in conds.items() if v is not None]
+
+    page_cond = {pn: page_conditions(pn) for pn in pages}
+
+    # ---- edges (dedupe identical page-level duplicates)
+    edges, seen = [], set()
+    for pn, r in pages.items():
+        for w in r["wires"]:
+            a, b = canon(w["a"]), canon(w["b"])
+            if a == b:
+                continue
+            key = (pn, *sorted((a, b)), w["kind"])
+            if key in seen:
+                continue
+            seen.add(key)
+            cond = []
+            for tg in w.get("tags", []):
+                txt = resolve(tg, pn)
+                if txt is None:
+                    unresolved_tags[(pn, tg)] += 1
+                    continue
+                f, v = tag_condition(txt)
+                cond.append([f, v])
+                features[f].add(v)
+            for f, v in page_cond[pn]:
+                if not any(c[0] == f for c in cond):
+                    cond.append([f, v])
+                    features[f].add(v)
+            edge = {"a": a, "b": b, "color": w["color"], "kind": w["kind"], "page": pn, "path": w["path"]}
+            if w.get("shield"):
+                edge["shield"] = w["shield"]
+                shields.setdefault(w["shield"], {"page": pn, "drain": None, "wires": []})["wires"].append(len(edges))
+            if w["kind"] == "drain":
+                shields.setdefault(a, {"page": pn, "drain": None, "wires": []})["drain"] = b
+            if cond:
+                edge["cond"] = cond
+            edges.append(edge)
+
+    # ---- components
+    comps = {}
+    name_votes = defaultdict(Counter)
+    for pn, r in pages.items():
+        for code, info in r["components"].items():
+            if info["name"]:
+                name_votes[code][info["name"]] += 1
+    for nid, n in nodes.items():
+        if n["kind"] not in ("pin", "ground"):
+            continue
+        conn = n["connector"] or nid
+        c = comps.setdefault(conn, {"id": conn, "type": classify(conn, ""), "pins": set(), "pages": set()})
+        if n["kind"] == "pin":
+            c["pins"].add(nid)
+        c["pages"].update(a[0] for a in n["at"])
+    for code, c in comps.items():
+        votes = name_votes.get(code) or name_votes.get(code.split("/")[0])
+        if c["type"] == "fuse":
+            c["name"] = code[5:] + " fuse"
+        elif c["type"] == "relay":
+            c["name"] = code[6:] + " relay"
+        else:
+            c["name"] = votes.most_common(1)[0][0] if votes else ""
+        if c["type"] == "part" and re.search(r"junction connector", c["name"], re.I):
+            c["type"] = "junction"
+        leg = legends.get(c["type"] if c["type"] in ("jb", "joint", "ground") else "_", {})
+        key = code[4:] if code.startswith("GND:") else code
+        if key in leg:
+            c["location"] = leg[key].get("desc", "")
+            c["see_page"] = leg[key].get("see", [])
+        elif c["type"] in ("part", "junction"):
+            hit = next((v for k, v in legends.get("part", {}).items() if k.split("(")[0] == code), None)
+            if hit:
+                c["see_page"] = hit["see"]
+                c["letter"] = hit.get("letter", "")
+        if not c["name"] and c["type"] == "jb":
+            c["name"] = "J/B connector " + code
+        if not c["name"] and c["type"] == "joint":
+            c["name"] = "Harness joint " + code
+        if not c["name"] and c["type"] == "ground":
+            c["name"] = "Ground point " + key
+        c["pins"] = sorted(c["pins"], key=_pin_sort)
+        c["pages"] = sorted(c["pages"])
+
+    # group multi-connector devices (ECM = A33..A36) by shared name
+    devices = defaultdict(list)
+    for code, c in comps.items():
+        if c["type"] in ("part", "junction") and c["name"]:
+            devices[c["name"]].append(code)
+    for name, codes in devices.items():
+        for code in codes:
+            comps[code]["device"] = sorted(codes)
+
+    # ---- arrow references: "-> FAN NO. 2 Relay" resolved to components, and checked against the graph
+    def norm(t):
+        return re.sub(r"[^a-z0-9]+", " ", t.lower().replace("\u2013", "-")).strip()
+    by_name = defaultdict(set)
+    for cid, c in comps.items():
+        if c.get("name"):
+            by_name[norm(c["name"])].add(cid)
+        if cid.startswith(("RELAY:", "FUSE:")):
+            by_name[norm(cid.split(":", 1)[1] + (" relay" if cid.startswith("RELAY:") else " fuse"))].add(cid)
+
+    def lookup(name):
+        n0 = norm(name)
+        if n0 in by_name:
+            return sorted(by_name[n0])
+        base = norm(re.sub(r"\(.*?\)", "", name))
+        hits = sorted({c for k, v in by_name.items() for c in v if norm(re.sub(r"\(.*?\)", "", k)) == base})
+        return hits
+    def fuzzy(name):
+        """'Speed Sensors' -> every '... Speed Sensor ...'; 'Flasher Assembly' -> '... Flasher Assembly'."""
+        base = norm(re.sub(r"\(.*?\)", "", name))
+        if base.endswith("s") and not base.endswith("ss"):
+            base = base[:-1]
+        if len(base) < 6:
+            return []
+        hits = sorted({c for k, v in by_name.items() for c in v if base in k})
+        return hits if 0 < len(hits) <= 8 else []
+
+    adj0 = defaultdict(list)
+    for e in edges:
+        adj0[e["a"]].append(e["b"]); adj0[e["b"]].append(e["a"])
+    stats_ref = Counter()
+    for nid, n in nodes.items():
+        if n["kind"] != "ref":
+            continue
+        targets = []
+        names = list(n["dest"])
+        if len(names) > 1 and not all(lookup(x) for x in names):
+            joined = " ".join(names)                # one name printed over two lines
+            if lookup(joined) or fuzzy(joined):
+                names = [joined]
+                n["dest"] = names
+        for name in names:
+            hit = lookup(name) or fuzzy(name)
+            hit = [c for c in hit if "/" not in c]
+            if len(hit) > 6:
+                hit = []                            # generic ("Junction Connector"): keep the name only
+            targets += [c for c in hit if c not in targets]
+        n["targets"] = targets
+        # does the wire's source already reach the target on another page? (walk through non-device nodes)
+        seen, q, reached = {nid}, [nid], []
+        while q:
+            cur = q.pop()
+            for nx in adj0[cur]:
+                if nx in seen:
+                    continue
+                seen.add(nx)
+                m = nodes.get(nx, {})
+                if m.get("kind") == "pin" and m.get("connector") in targets:
+                    reached.append(nx)
+                if m.get("kind") in ("splice", "offpage") or (m.get("kind") == "pin" and m.get("ctype") in ("jb", "joint", "junction")):
+                    q.append(nx)
+                elif m.get("kind") == "pin":
+                    # source device pin: look at its other wires for the target
+                    for nx2 in adj0[nx]:
+                        if nx2 not in seen:
+                            seen.add(nx2); q.append(nx2)
+        n["reaches"] = sorted(set(reached))
+        stats_ref["resolved to a drawn pin" if reached else "named component" if targets else "named only"] += 1
+    if stats_ref:
+        log("arrow references: " + ", ".join(f"{v} {k}" for k, v in stats_ref.items()))
+
+    # ---- behaviour: relays (coil / contacts) and selector switches (positions)
+    beh = {}
+    for pn, r in pages.items():
+        for conn, b in r.get("behaviors", {}).items():
+            conn = alias.get(conn, conn)
+            score = len(b.get("coil", [])) + sum(len(sw.get("no", [])) + len(sw.get("nc", [])) +
+                                                  len(sw.get("reach", [])) + 1 for sw in b["switches"])
+            if conn not in beh or score > beh[conn][0]:
+                beh[conn] = (score, dict(b, page=pn))
+    for conn, (_, b) in beh.items():
+        if conn in comps:
+            comps[conn]["behavior"] = b
+    log(f"behaviour: {sum(1 for c in comps.values() if c.get('behavior', {}).get('kind') == 'relay')} relays "
+        f"(coil + contacts), {sum(1 for c in comps.values() if c.get('behavior', {}).get('kind') == 'selector')} "
+        f"selector switches")
+
+    for nid, n in nodes.items():
+        if n["kind"] == "pin":
+            n["ctype"] = classify(n["connector"], n.get("ctype", ""))
+            if n["ctype"] == "connector":
+                n["ctype"] = comps.get(n["connector"], {}).get("type", "part")
+            if n["ctype"] == "part" and comps.get(n["connector"], {}).get("type") == "junction":
+                n["ctype"] = "junction"
+
+    for n in nodes.values():
+        f = n.pop("_funcs", None)
+        if f:
+            n["func"] = f.most_common(1)[0][0]
+
+    add_states(comps, nodes, edges, log)
+
+    page_info = {pn: {"title": r["title"], "system": sysmap.get(pn, ""), "warnings": r["warnings"],
+                      "cond": page_cond[pn], "variants": r.get("variants", {})}
+                 for pn, r in pages.items()}
+    graph = {
+        "source": os.path.basename(pdf_path),
+        "built": time.strftime("%Y-%m-%d %H:%M"),
+        "page_size": list(doc[first - 1].rect)[2:],
+        "nodes": nodes,
+        "edges": edges,
+        "components": comps,
+        "pages": page_info,
+        "legends": {k: list(v.values()) for k, v in legends.items()},
+        "features": {f: sorted(v) for f, v in sorted(features.items())},
+        "shields": shields,
+    }
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "graph.json"), "w") as f:
+        json.dump(graph, f, separators=(",", ":"))
+    with open(os.path.join(out_dir, "edges.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["from", "to", "wire_color", "kind", "page"])
+        for e in edges:
+            w.writerow([e["a"], e["b"], e["color"], e["kind"], e["page"]])
+    with open(os.path.join(out_dir, "components.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["id", "type", "name", "location", "pins", "pages"])
+        for c in sorted(comps.values(), key=lambda c: c["id"]):
+            w.writerow([c["id"], c["type"], c["name"], c.get("location", ""), len(c["pins"]),
+                        " ".join(map(str, c["pages"]))])
+    log(f"shields: {len(shields)} ({sum(1 for v in shields.values() if v['drain'])} with drain), "
+        f"{sum(len(v['wires']) for v in shields.values())} shielded wire segments")
+    if unresolved_tags:
+        log(f"note: {len(unresolved_tags)} option tags had no legend, e.g. {list(unresolved_tags)[:4]}")
+    feat_counts = Counter(c[0] for e in edges for c in e.get("cond", []))
+    log("option features: " + ", ".join(f"{f} ({n} wires)" for f, n in feat_counts.most_common()))
+    stats = Counter(n["kind"] for n in nodes.values())
+    log(f"graph: {len(comps)} components, {stats['pin']} pins, {len(edges)} edges, "
+        f"{stats['splice']} splices, {stats['offpage']} unmatched/joined edge stubs, "
+        f"{stats['end']} loose ends  ({time.time() - t0:.1f}s)")
+    return graph
+
+
+IGN_POSITIONS = [   # key positions vs terminal names (typical Toyota/Subaru key switch)
+    ("LOCK", {}),
+    ("ACC", {"AM1": ["ACC"]}),
+    ("ON", {"AM1": ["ACC", "IG1"], "AM2": ["IG2"]}),
+    ("START", {"AM1": ["IG1", "ST1"], "AM2": ["ST2"]}),
+]
+
+
+def add_states(comps, nodes, edges, log):
+    """Position tables for key switches (from terminal names) and power states for relay-driven ignition."""
+    func = lambda pid: nodes.get(pid, {}).get("func", "")
+    adj = defaultdict(list)
+    for e in edges:
+        adj[e["a"]].append(e["b"]); adj[e["b"]].append(e["a"])
+
+    def driver(pin):
+        # nearest device pins on the coil's net (through splices / in-line connectors)
+        seen, q, out = {pin}, [pin], []
+        while q:
+            cur = q.pop()
+            for nx in adj[cur]:
+                if nx in seen:
+                    continue
+                seen.add(nx)
+                m = nodes.get(nx, {})
+                if m.get("kind") == "pin" and m.get("ctype") not in ("jb", "joint", "junction"):
+                    out.append(nx)
+                elif m.get("kind") in ("ground",):
+                    out.append(nx)
+                else:
+                    q.append(nx)
+        grounds = [x for x in out if nodes.get(x, {}).get("kind") == "ground"]
+        return sorted(grounds) if grounds else sorted(out)      # coil to ground: just name the grounds
+
+    n_pos = 0
+    for cid, c in comps.items():
+        b = c.get("behavior")
+        if not b:
+            continue
+        pre = cid.split("/")[0]
+        if b["kind"] == "relay":
+            for pin in b.get("coil", []):
+                pid = f"{cid}-{pin}"
+                b.setdefault("coil_drivers", {})[pin] = driver(pid)
+        if b["kind"] == "selector":
+            names = {}
+            for sw in b["switches"]:
+                for pin in [sw["common"]] + sw.get("reach", []):
+                    names[pin] = func(f"{cid}-{pin}")
+            by_name = {v: k for k, v in names.items() if v}
+            if {"AM1", "ACC"} <= set(by_name) or {"AM2", "IG2"} <= set(by_name):
+                pos = []
+                for label, conns in IGN_POSITIONS:
+                    closed = []
+                    for com, outs in conns.items():
+                        for o in outs:
+                            # ST1 is often tied to IG1's pin: fall back to IG1 if ST1 has no own pin
+                            pin_o = by_name.get(o) or (by_name.get("IG1") if o == "ST1" else None)
+                            if com in by_name and pin_o and [by_name[com], pin_o] not in closed:
+                                closed.append([by_name[com], pin_o])
+                    pos.append({"name": label, "closed": closed})
+                b["positions"] = pos
+                b["positions_source"] = "inferred from terminal names (AM/ACC/IG/ST); check the repair manual's switch continuity table"
+                n_pos += 1
+    # relay-driven power states (push-button start): which ignition relays exist and who drives their coils
+    power = {}
+    for cid, c in comps.items():
+        if c.get("type") != "relay" or "behavior" not in c:
+            continue
+        nm = cid.split(":", 1)[1].upper()
+        role = ("ACC" if nm.startswith("ACC") else "IG1" if nm in ("IG1", "IGS", "IG1 NO.1") else
+                "IG2" if nm.startswith("IG2") else "ST" if nm in ("ST", "ST NO.1") else None)
+        if role:
+            power[role] = cid
+    if power:
+        states = [("OFF", []), ("ACC", ["ACC"]), ("ON (IG)", ["ACC", "IG1", "IG2"]), ("START", ["IG1", "IG2", "ST"])]
+        comps.setdefault("_power_states", {"id": "_power_states", "type": "meta", "pins": [], "pages": [],
+                                           "name": "Power states"})
+        comps["_power_states"]["relays"] = power
+        comps["_power_states"]["states"] = [{"name": n, "energised": [power[r] for r in rs if r in power]}
+                                            for n, rs in states]
+        comps["_power_states"]["source"] = ("relay roles inferred from relay names (ACC / IG1(IGS) / IG2 / ST); "
+                                            "which ECU drives each coil is read from the drawings")
+    log(f"states: {n_pos} key switch position tables, power-state relays {power}")
+
+
+def _colors_agree(a, b):
+    return not a or not b or a == b
+
+
+def _pin_sort(pid):
+    m = re.search(r"-(\d+)$", pid)
+    return (pid.rsplit("-", 1)[0], int(m.group(1)) if m else 0)
+
+
+if __name__ == "__main__":
+    build(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "out")

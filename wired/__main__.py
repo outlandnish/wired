@@ -1,0 +1,58 @@
+"""wired command line.
+
+  wired build  manual.pdf [-o out]          extract every circuit page -> out/graph.json (+ CSVs)
+  wired serve  manual.pdf [-o out] [--port] open the interactive inspector (builds first if needed)
+  wired query  out/graph.json A49           print a component and where each pin goes
+  wired query  out/graph.json A49-2         print the net reached from one pin
+  wired debug  manual.pdf 302 [png]         render a page with the extraction overlaid
+  wired audit  out/graph.json               cross-page consistency checks (pin colour conflicts, joints, ...)
+"""
+import argparse
+import json
+import os
+import sys
+
+from .graphquery import Graph
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="wired", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("build"); b.add_argument("pdf"); b.add_argument("-o", "--out", default="out")
+    b.add_argument("--first", type=int, default=50); b.add_argument("--last", type=int)
+    s = sub.add_parser("serve"); s.add_argument("pdf"); s.add_argument("-o", "--out", default="out")
+    s.add_argument("--port", type=int, default=8765); s.add_argument("--rebuild", action="store_true")
+    s.add_argument("--no-browser", action="store_true")
+    q = sub.add_parser("query"); q.add_argument("graph"); q.add_argument("id")
+    au = sub.add_parser("audit"); au.add_argument("graph"); au.add_argument("-n", type=int, default=12)
+    d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")
+    a = ap.parse_args(argv)
+
+    if a.cmd == "build":
+        from .build import build
+        build(a.pdf, a.out, a.first, a.last)
+    elif a.cmd == "serve":
+        from .build import build
+        from .server import serve
+        gp = os.path.join(a.out, "graph.json")
+        if a.rebuild or not os.path.exists(gp):
+            build(a.pdf, a.out)
+        serve(a.pdf, gp, a.port, not a.no_browser)
+    elif a.cmd == "query":
+        g = Graph(json.load(open(a.graph)))
+        print(g.describe(a.id))
+    elif a.cmd == "audit":
+        from .audit import audit
+        audit(a.graph, a.n)
+    elif a.cmd == "debug":
+        import pymupdf as fitz
+        from .debug import render_overlay
+        out = a.png or f"page{a.page}_debug.png"
+        r = render_overlay(fitz.open(a.pdf), a.page, out)
+        for w in r["wires"]:
+            print(f"{w['kind']:8} {w['a']:>24} --[{w['color']:5}]-- {w['b']}")
+        print("warnings:", r["warnings"], "\nwrote", out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

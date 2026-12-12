@@ -1,0 +1,1170 @@
+"""Per-page extraction for Toyota/Subaru-style vector electrical wiring diagrams (EWD).
+
+A system-circuit page is turned into a small netlist:
+  terminals  - pins (connector code + pin no.), splices, grounds, off-page stubs
+  wires      - runs of conductor between terminals, with wire colour label
+Everything keeps its page coordinates so the viewer can highlight the source.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field, asdict
+
+import pymupdf as fitz
+
+# ---------------------------------------------------------------- constants
+BLUE_FILL = (0.78, 0.92, 0.99)        # component bodies
+GRAY_FILL = (0.82, 0.83, 0.83)        # junction blocks / J/B connectors
+WIRE_MIN_WIDTH = 0.8                  # 0.85 = internal leads / J/B busbars, 5.1 = harness wires
+SNAP = 2.0                            # endpoint coincidence tolerance (pt)
+EDGE_LEFT, EDGE_RIGHT = 48.0, 548.0   # wires ending beyond these continue on facing page
+
+COLOR_CODES = {"B", "W", "R", "G", "L", "Y", "BR", "LG", "GR", "O", "P", "SB", "V",
+               "BE", "LA", "PU", "DG", "DL", "T"}
+RE_PIN = re.compile(r"^\d{1,3}$")
+RE_LETTER = re.compile(r"^[A-Z]$")
+RE_JB = re.compile(r"^\d{1,2}[A-Z]$")          # J/B connectors: 1D, 3A, 2B ...
+RE_JOINT = re.compile(r"^[A-Z]{2}\d{1,2}$")    # harness-to-harness: AD2, AC1, BD1 ...
+RE_CODE = re.compile(r"([A-Za-z]{1,2}\d{1,3})(?:\(([A-Z])\))?")
+
+
+def norm_dash(s: str) -> str:
+    return s.replace("–", "-").replace("—", "-").strip()
+
+
+def is_color_label(s: str) -> bool:
+    parts = norm_dash(s).split("-")
+    return 1 <= len(parts) <= 2 and all(p in COLOR_CODES for p in parts)
+
+
+@dataclass
+class Text:
+    text: str
+    bbox: tuple
+    bold: bool
+    size: float
+    dir: tuple
+
+    @property
+    def c(self):
+        x0, y0, x1, y1 = self.bbox
+        return ((x0 + x1) / 2, (y0 + y1) / 2)
+
+
+@dataclass
+class Seg:
+    a: tuple
+    b: tuple
+    color: tuple
+    width: float
+
+
+@dataclass
+class Terminal:
+    id: str            # global id e.g. "A49-2", "1D-1", "GND:A7"; page-local for splices
+    kind: str          # pin | splice | ground | offpage | end
+    xy: tuple
+    connector: str = ""
+    pin: str = ""
+    extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class Wire:
+    a: str
+    b: str
+    color: str
+    kind: str          # wire | internal
+    path: list         # list of segments [[x0,y0,x1,y1],...] for highlighting
+    tags: list = field(default_factory=list)   # option tags: "*2", "A/T", "M/T" ...
+    shield: str = ""                            # id of the shield this wire runs inside
+
+
+# ---------------------------------------------------------------- helpers
+def _dist(p, q):
+    return math.hypot(p[0] - q[0], p[1] - q[1])
+
+
+def _close(c, ref, tol=0.04):
+    return c is not None and all(abs(a - b) < tol for a, b in zip(c, ref))
+
+
+def _pt_seg_dist(p, a, b):
+    ax, ay = a; bx, by = b; px, py = p
+    dx, dy = bx - ax, by - ay
+    L = dx * dx + dy * dy
+    if L == 0:
+        return _dist(p, a)
+    t = max(0, min(1, ((px - ax) * dx + (py - ay) * dy) / L))
+    return _dist(p, (ax + t * dx, ay + t * dy))
+
+
+def _rect_dist(p, r):
+    x0, y0, x1, y1 = r
+    dx = max(x0 - p[0], 0, p[0] - x1)
+    dy = max(y0 - p[1], 0, p[1] - y1)
+    return math.hypot(dx, dy)
+
+
+def _bbox_gap(r1, r2):
+    dx = max(r2[0] - r1[2], 0, r1[0] - r2[2])
+    dy = max(r2[1] - r1[3], 0, r1[1] - r2[3])
+    return math.hypot(dx, dy)
+
+
+class UF:
+    def __init__(self):
+        self.p = {}
+
+    def f(self, x):
+        self.p.setdefault(x, x)
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+
+    def u(self, a, b):
+        self.p[self.f(a)] = self.f(b)
+
+
+# ---------------------------------------------------------------- page reading
+small_boxes: list = []      # little outlined boxes on wires (harness-joint codes live in these)
+
+RE_WIRE_LABEL = re.compile(r"^(?P<col>[A-Z]{1,2}(?:-[A-Z]{1,2})?)?\s*(?:\((?P<tag>[^()]*)\))?$")
+
+
+def parse_tags(inner: str) -> list[str]:
+    """'∗2 A/T' -> ['*2', 'A/T'];  'A/T' -> ['A/T'];  '∗1' -> ['*1']"""
+    inner = inner.replace("\u2217", "*").replace("\u2013", "-")
+    out = [f"*{n}" for n in re.findall(r"\*\s*(\d+)", inner)]
+    out += re.findall(r"\b(?:A/T|M/T|LHD|RHD)\b", inner)
+    return out
+
+
+def read_wire_labels(page):
+    """Whole-line wire labels: 'W-R(A/T)', 'LG-R(*1)', 'Y-P', standalone '(*2 A/T)'."""
+    out = []
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            spans = [s for s in l["spans"] if s["text"].strip()]
+            if not spans or any(s["size"] > 9 or s["flags"] & 16 for s in spans):
+                continue
+            txt = norm_dash("".join(s["text"] for s in spans)).replace("\u2217", "*").strip()
+            m = RE_WIRE_LABEL.match(txt)
+            if not m or not (m.group("col") or m.group("tag")):
+                continue
+            col = m.group("col") or ""
+            if col and not is_color_label(col):
+                continue
+            tags = parse_tags(m.group("tag") or "")
+            if m.group("tag") is not None and not tags:
+                continue          # '(BAT)', '(Shielded)' ... not an option tag
+            x0, y0, x1, y1 = l["bbox"]
+            out.append({"color": col, "tags": tags, "c": ((x0 + x1) / 2, (y0 + y1) / 2), "bbox": (x0, y0, x1, y1)})
+    return out
+
+
+def read_name_lines(page):
+    """Whole text lines (spans joined) with direction, for destination labels next to arrowheads."""
+    out = []
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            spans = [s for s in l["spans"] if s["text"].strip()]
+            if not spans or any(s["size"] > 9 or s["flags"] & 16 for s in spans):
+                continue
+            txt = norm_dash(" ".join(s["text"].strip() for s in spans)).replace("\u2217", "*")
+            if len(txt) < 3 or RE_PIN.match(txt) or is_color_label(txt.split("(")[0].strip()) \
+                    or RE_JB.match(txt) or RE_JOINT.match(txt) or txt.startswith("*") \
+                    or re.fullmatch(r"\(\s*[*\d\sA-Z/]*\)", txt):          # "(M/T)", "(*2 A/T)" are tags
+                continue
+            x0, y0, x1, y1 = l["bbox"]
+            out.append({"text": txt, "bbox": (x0, y0, x1, y1), "c": ((x0 + x1) / 2, (y0 + y1) / 2),
+                        "dir": tuple(round(v) for v in l["dir"])})
+    return out
+
+
+def read_variant_legend(page):
+    """'∗ 2 : w/ Smart Entry & Start System' -> {'*2': 'w/ Smart Entry & Start System'}"""
+    txt = page.get_text().replace("\u2217", "*")
+    return {f"*{n}": d.strip() for n, d in re.findall(r"\*\s*(\d+)\s*:\s*([^\n]+)", txt)}
+
+
+def read_texts(page) -> list[Text]:
+    out = []
+    for b in page.get_text("dict")["blocks"]:
+        for l in b.get("lines", []):
+            for s in l["spans"]:
+                t = s["text"].strip()
+                if not t:
+                    continue
+                out.append(Text(t, tuple(s["bbox"]), bool(s["flags"] & 16) or "Bold" in s["font"],
+                                s["size"], tuple(round(v) for v in l["dir"])))
+    return out
+
+
+def read_geometry(page):
+    segs, blue, gray, short, outlined, tiny, hair = [], [], [], [], [], [], []
+    global small_boxes
+    small_boxes = []
+    for g in page.get_drawings():
+        fill, col, w = g.get("fill"), g.get("color"), g.get("width") or 0
+        r = tuple(g["rect"])
+        if fill is not None and _close(fill, BLUE_FILL):
+            blue.append(r)
+        if fill is not None and _close(fill, GRAY_FILL):
+            gray.append(r)
+        if col is not None and 0.2 <= w < 0.5 and "s" in g["type"] and max(col) < 0.35 \
+                and str(g.get("dashes") or "[] 0").startswith("[]"):
+            hair.extend(((it[1].x, it[1].y), (it[2].x, it[2].y)) for it in g["items"] if it[0] == "l")
+        if col is not None and "s" in g["type"]:
+            for it in g["items"]:
+                if it[0] == "re" and 8 <= it[1].width <= 30 and 5 <= it[1].height <= 12:
+                    small_boxes.append((it[1].x0, it[1].y0, it[1].x1, it[1].y1))
+        if col is None or w < WIRE_MIN_WIDTH or "s" not in g["type"]:
+            continue
+        for it in g["items"]:
+            if it[0] == "re":
+                rr = it[1]
+                if 12 <= rr.width <= 420 and 12 <= rr.height <= 600 and str(g.get("dashes") or "[]").startswith("[]") \
+                        and not any(abs(rr.x0 - b[0]) < 1 and abs(rr.y0 - b[1]) < 1 and abs(rr.x1 - b[2]) < 1 for b in blue):
+                    outlined.append((rr.x0, rr.y0, rr.x1, rr.y1))
+                continue
+            if it[0] != "l":
+                continue
+            a, b = (it[1].x, it[1].y), (it[2].x, it[2].y)
+            L = _dist(a, b)
+            if 3 < L < 10 and w < 2:
+                short.append((a, b))
+            if L < 1.2 and w < 2:
+                tiny.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+            axis = abs(a[0] - b[0]) < 0.3 or abs(a[1] - b[1]) < 0.3
+            if 1.0 < w < 1.3:                # stripe drawn along a wire: part of the wire (it bridges jogs
+                if L >= 3:                   # and diagonal kinks where the base stroke is absent)
+                    segs.append(Seg(a, b, tuple(round(c, 2) for c in col), 2.0))
+                continue
+            if w >= 2:                       # harness wire strokes
+                if L >= 1.0:
+                    segs.append(Seg(a, b, tuple(round(c, 2) for c in col), w))
+            elif max(col) > 0.35:
+                continue                     # thin coloured stroke = stripe/edge of a harness wire
+            elif (axis and L >= 5) or (not axis and L >= 10 and w < 1.0):
+                segs.append(Seg(a, b, tuple(round(c, 2) for c in col), w))
+    # plain white wires sometimes turn a corner with only their two thin outline strokes drawn:
+    # a pair of parallel hairlines ~5pt apart is a wire; use its centreline
+    hl = [(a, b) for a, b in hair if _dist(a, b) >= 3]
+    for i, (a1, b1) in enumerate(hl):
+        L1 = _dist(a1, b1)
+        ux, uy = (b1[0] - a1[0]) / L1, (b1[1] - a1[1]) / L1
+        for a2, b2 in hl[i + 1:]:
+            L2 = _dist(a2, b2)
+            vx, vy = (b2[0] - a2[0]) / L2, (b2[1] - a2[1]) / L2
+            if abs(ux * vy - uy * vx) > 0.03:
+                continue                                    # not parallel
+            if ux * vx + uy * vy < 0:
+                a2, b2 = b2, a2                             # same orientation
+            perp = abs((a2[0] - a1[0]) * uy - (a2[1] - a1[1]) * ux)
+            if not 3.5 <= perp <= 6.5:
+                continue
+            t = lambda q: (q[0] - a1[0]) * ux + (q[1] - a1[1]) * uy
+            lo, hi = max(0, min(t(a2), t(b2))), min(L1, max(t(a2), t(b2)))
+            if hi - lo < 2:
+                continue
+            pa = ((a1[0] + a2[0]) / 2, (a1[1] + a2[1]) / 2)
+            pb = ((b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2)
+            segs.append(Seg(pa, pb, (1.0, 1.0, 1.0), 2.0))
+    octagons = _find_octagons(short)
+    segs = [s for s in segs if not any(_seg_in_rect(s, o) for o in octagons)]
+    outlined = [r for r in outlined if not any(abs(r[0] - b[0]) < 1.5 and abs(r[1] - b[1]) < 1.5
+                                               and abs(r[2] - b[2]) < 1.5 for b in blue)]
+    bodies = blue + outlined
+    segs = [s for s in segs if not (s.width < 2 and any(_on_box_edge(s, r) for r in bodies))]
+    # thick strokes entirely inside a component body are symbol art (bulbs, motors), not harness
+    def _mid_inside(s, r, m=2.0):
+        x, y = (s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2
+        return r[0] + m < x < r[2] - m and r[1] + m < y < r[3] - m
+    segs = [s for s in segs if not (s.width >= 2 and any(_mid_inside(s, r) for r in bodies))]
+    return segs, bodies, gray, octagons, _find_dots(tiny)
+
+
+def _find_dots(tiny):
+    """Junction dots are drawn as small spirals of sub-point strokes."""
+    buckets = {}
+    for x, y in tiny:
+        buckets.setdefault((round(x / 4), round(y / 4)), []).append((x, y))
+    dots = []
+    for pts in buckets.values():
+        if len(pts) >= 8:
+            dots.append((sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)))
+    return dots
+
+
+def _segs_cross(p1, p2, q1, q2):
+    """Proper crossing of two segments (not just touching at ends)."""
+    def orient(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    d1, d2 = orient(q1, q2, p1), orient(q1, q2, p2)
+    d3, d4 = orient(p1, p2, q1), orient(p1, p2, q2)
+    return d1 * d2 < 0 and d3 * d4 < 0
+
+
+def _axis(s):
+    if abs(s.a[1] - s.b[1]) < 0.3:
+        return "h"
+    if abs(s.a[0] - s.b[0]) < 0.3:
+        return "v"
+    return "d"
+
+
+def _may_join(s, s2, p, dots):
+    """Corner joins and collinear overlaps always connect; a wire ending on the side of a
+    harness wire only connects where the diagram draws a junction dot."""
+    if min(_dist(p, s2.a), _dist(p, s2.b)) <= SNAP:
+        return True
+    if (s.width >= 2) != (s2.width >= 2):
+        return False          # harness stroke lying over a thin component lead
+    if s.width >= 2 and _axis(s) == "d" and _axis(s2) != "d":
+        return True           # a diagonal jog ending on a wire merges into it (crossings are never diagonal)
+    if _axis(s) == _axis(s2) != "d":
+        return True
+    if s.width < 2 and s2.width < 2:
+        return True
+    return any(_dist(p, d) <= 3.5 for d in dots)
+
+
+def _on_box_edge(s, r, tol=1.2):
+    """Thin segment lying along one side of a component body (its outline, not a lead)."""
+    (ax, ay), (bx, by) = s.a, s.b
+    if abs(ay - by) < 0.3:   # horizontal
+        if not (r[0] - tol <= min(ax, bx) and max(ax, bx) <= r[2] + tol):
+            return False
+        return abs(ay - r[1]) <= tol or abs(ay - r[3]) <= tol
+    if abs(ax - bx) < 0.3:
+        if not (r[1] - tol <= min(ay, by) and max(ay, by) <= r[3] + tol):
+            return False
+        return abs(ax - r[0]) <= tol or abs(ax - r[2]) <= tol
+    return False
+
+
+def _seg_in_rect(s, r, pad=0.8):
+    return all(r[0] - pad <= p[0] <= r[2] + pad and r[1] - pad <= p[1] <= r[3] + pad for p in (s.a, s.b))
+
+
+def _find_octagons(short):
+    """Splice octagons are closed loops of 8 short strokes."""
+    uniq = {}
+    for a, b in short:
+        k = tuple(sorted([(round(a[0] * 2) / 2, round(a[1] * 2) / 2), (round(b[0] * 2) / 2, round(b[1] * 2) / 2)]))
+        uniq[k] = (a, b)
+    short = list(uniq.values())
+    uf = UF()
+    for i, (a, b) in enumerate(short):
+        uf.f(i)
+        for j in range(i):
+            c, d = short[j]
+            if min(_dist(a, c), _dist(a, d), _dist(b, c), _dist(b, d)) < 0.6:
+                uf.u(i, j)
+    comps = {}
+    for i in range(len(short)):
+        comps.setdefault(uf.f(i), []).append(i)
+    out = []
+    for ids in comps.values():
+        if len(ids) != 8:
+            continue
+        xs = [p[0] for i in ids for p in short[i]]
+        ys = [p[1] for i in ids for p in short[i]]
+        r = (min(xs), min(ys), max(xs), max(ys))
+        wd, ht = r[2] - r[0], r[3] - r[1]
+        diag = sum(1 for i in ids if abs(short[i][0][0] - short[i][1][0]) > 0.3 and abs(short[i][0][1] - short[i][1][1]) > 0.3)
+        if 9 < wd < 26 and abs(wd - ht) < 3 and diag == 4:
+            out.append(r)
+    return out
+
+
+def parse_bold_codes(t: str):
+    """'D51(A), z5(D), z8(E)' -> [('D51','A'),('z5','D'),('z8','E')]"""
+    return [(m.group(1), m.group(2) or "") for m in RE_CODE.finditer(t)]
+
+
+def page_title(texts):
+    big = [t for t in texts if t.size > 12 and t.bold and t.bbox[1] < 70]
+    big.sort(key=lambda t: (t.bbox[1], t.bbox[0]))
+    return " ".join(t.text for t in big).strip()
+
+
+# ---------------------------------------------------------------- main extraction
+def extract_page(page, pno: int) -> dict:
+    texts = read_texts(page)
+    segs, blue, gray, octagons, dots = read_geometry(page)
+    title = page_title(texts)
+    small = [t for t in texts if t.size < 9]
+
+    # --- connector labels (bold) and component names next to them
+    labels = []  # {codes:[(code,letter)], bbox, name}
+    used_name = set()
+    for t in small:
+        if not t.bold:
+            continue
+        codes = parse_bold_codes(t.text)
+        if not codes:
+            continue
+        # name lines: non-bold, same orientation, hugging the label
+        name_parts = []
+        for j, u in enumerate(small):
+            if u.bold or u.dir != t.dir or j in used_name:
+                continue
+            if RE_PIN.match(u.text) or is_color_label(u.text) or RE_LETTER.match(u.text):
+                continue
+            if _bbox_gap(t.bbox, u.bbox) < 2.5 or (
+                    t.dir == (1, 0) and abs(u.bbox[0] - t.bbox[0]) < 2 and 0 <= u.bbox[1] - t.bbox[1] < 22) or (
+                    t.dir != (1, 0) and abs(u.bbox[3] - t.bbox[3]) < 2 and 0 <= u.bbox[0] - t.bbox[0] < 22):
+                name_parts.append((u, j))
+        name_parts.sort(key=lambda x: (x[0].bbox[1], x[0].bbox[0]) if t.dir == (1, 0) else (x[0].bbox[0], -x[0].bbox[3]))
+        for _, j in name_parts:
+            used_name.add(j)
+        blk = [t.bbox] + [u.bbox for u, _ in name_parts]
+        block = (min(b[0] for b in blk), min(b[1] for b in blk), max(b[2] for b in blk), max(b[3] for b in blk))
+        labels.append({"codes": codes, "bbox": t.bbox, "block": block,
+                       "name": " ".join(u.text for u, _ in name_parts)})
+
+    letter_map = {}
+    for lab in labels:
+        for code, letter in lab["codes"]:
+            if letter:
+                letter_map.setdefault(letter, []).append((code, lab))
+
+    # --- named boxes without a code (fuses / relays inside a J/B or R/B)
+    # one label per body, closest pairs first, measured from the whole label block (code + name lines)
+    pairs = sorted((_bbox_gap(r, lab["block"]), bi, li) for bi, r in enumerate(blue)
+                   for li, lab in enumerate(labels) if _bbox_gap(r, lab["block"]) < 26.0)
+    box_lab, used_lab = {}, set()
+    for d, bi, li in pairs:
+        if bi in box_lab or li in used_lab:
+            continue
+        box_lab[bi] = labels[li]
+        used_lab.add(li)
+
+    def box_label(r):
+        return box_lab.get(blue.index(r))
+
+    # every free (non-code, non-pin, non-colour) label goes to its nearest box
+    name_owner = {}
+    for j, t in enumerate(small):
+        if t.bold or j in used_name:         # rotated names count too ("FAN NO. 1 Relay")
+            continue
+        boxed_code = RE_JOINT.match(t.text) and _inside_any(t.c, small_boxes, pad=0.5)
+        if RE_PIN.match(t.text) or RE_LETTER.match(t.text) or is_color_label(t.text) \
+                or RE_JB.match(t.text) or boxed_code or t.text.startswith("(") \
+                or "\u2217" in t.text or re.fullmatch(r"[\d\s]*(A/T|M/T)?\)", t.text.strip()):
+            continue          # option-tag fragments "(", "*", "2 A/T)" are not part of a name
+        best, bd = None, 9.0
+        for bi, r in enumerate(blue):
+            inside = r[0] <= t.c[0] <= r[2] and r[1] <= t.c[1] <= r[3]
+            hov = min(t.bbox[2], r[2]) - max(t.bbox[0], r[0])
+            vov = min(t.bbox[3], r[3]) - max(t.bbox[1], r[1])
+            gap = 0 if inside else _bbox_gap(r, t.bbox)
+            if not inside and hov <= 0 and vov <= 0:
+                continue
+            if gap < bd:
+                best, bd = bi, gap
+        if best is not None:
+            name_owner.setdefault(best, []).append(t)
+
+    def box_name(r):
+        bi = blue.index(r)
+        parts = sorted(name_owner.get(bi, []), key=lambda t: (round(t.bbox[1]), t.bbox[0]))
+        return norm_dash(" ".join(p.text for p in parts)).replace(". ", ".")
+
+    def classify_named(name):
+        n = name
+        m = re.match(r"^(\d+(?:\.\d+)?A)\s+(.*)$", n)
+        if m:
+            return f"FUSE:{m.group(2).strip()}", n
+        if n.endswith("Relay"):
+            return f"RELAY:{n[:-5].strip()}", n
+        return (f"PART:{n}" if n else ""), n
+
+    boxes = []
+    for r in blue:
+        lab = box_label(r)
+        if lab and any(not l for _, l in lab["codes"]):
+            code = next(c for c, l in lab["codes"] if not l)
+            boxes.append({"rect": r, "connector": code, "name": lab["name"]})
+        elif lab:   # pins wired straight into a J/B: no letter, use the whole label as the key
+            boxes.append({"rect": r, "connector": "/".join(c for c, _ in lab["codes"]), "name": lab["name"],
+                          "multi": True})
+        else:
+            cid, nm = classify_named(box_name(r))
+            boxes.append({"rect": r, "connector": cid or None, "name": nm})
+
+    # --- pin labels: number + optional code to its right on same line
+    pins = []
+    consumed = set()
+    horiz = [(i, t) for i, t in enumerate(small) if t.dir == (1, 0) and not t.bold]
+    # in-line connectors on horizontal wires stack the pin number above (or below) the code: "3" over "AD3"
+    stacked, stacked_letter = {}, {}
+    for j, u in horiz:
+        if RE_LETTER.match(u.text):
+            # side pins: number stacked over the connector-letter circle ("3" above "(A)")
+            for i, t in horiz:
+                if i != j and RE_PIN.match(t.text) and abs(t.c[0] - u.c[0]) <= 4 and 4 <= abs(u.c[1] - t.c[1]) <= 11:
+                    stacked_letter.setdefault(i, (j, u))
+                    break
+            continue
+        if not (RE_JOINT.match(u.text) or RE_JB.match(u.text)):
+            continue
+        for i, t in horiz:
+            if i == j or not RE_PIN.match(t.text) or abs(t.c[0] - u.c[0]) > 4:
+                continue
+            dy = u.c[1] - t.c[1]
+            if 4 <= abs(dy) <= 11:
+                stacked[i] = (j, u)
+                break
+    for i, t in horiz:
+        if not RE_PIN.match(t.text):
+            continue
+        if i in stacked:
+            pins.append((i, t, stacked[i]))
+            consumed.add(stacked[i][0])
+            continue
+        code_t = None
+        for j, u in horiz:
+            if j == i or abs(u.c[1] - t.c[1]) > 1.5:
+                continue
+            gap = u.bbox[0] - t.bbox[2]
+            if RE_JOINT.match(u.text) and _inside_any(u.c, [b["rect"] for b in boxes], pad=-0.5):
+                continue      # "AM1", "IG2", "ST1" inside a component body are terminal names, not joints
+            if -0.5 <= gap <= 6 and (RE_LETTER.match(u.text) or RE_JB.match(u.text) or RE_JOINT.match(u.text)):
+                code_t = (j, u)
+                break
+        if code_t is None and i in stacked_letter and stacked_letter[i][0] not in consumed:
+            code_t = stacked_letter[i]
+        pins.append((i, t, code_t))
+        if code_t:
+            consumed.add(code_t[0])
+
+    terminals: list[Terminal] = []
+    passthru = []      # code-only markers (relay-block ovals etc): wires join through them
+    warnings = []
+
+    def resolve_letter(letter, near):
+        cands = letter_map.get(letter, [])
+        if not cands:
+            return None
+        # a pin sitting on a component body belongs to that body's label
+        body = min(range(len(blue)), key=lambda bi: _rect_dist(near, blue[bi]), default=None)
+        if body is not None and _rect_dist(near, blue[body]) <= 8 and body in box_lab:
+            for code, l2 in box_lab[body]["codes"]:
+                if l2 == letter:
+                    return code
+        return min(cands, key=lambda c: _rect_dist(near, c[1]["block"]))[0]
+
+    for i, t, code_t in pins:
+        if code_t:
+            u = code_t[1]
+            anchor = u.c
+            if RE_LETTER.match(u.text):
+                conn = resolve_letter(u.text, anchor)
+                if not conn:
+                    warnings.append(f"letter {u.text} unresolved at {tuple(round(v) for v in anchor)}")
+                    conn = f"?{u.text}@p{pno}"
+                kind = "connector"
+            elif RE_JB.match(u.text):
+                conn, kind = u.text, "jb"
+            else:
+                conn, kind = u.text, "joint"
+            terminals.append(Terminal(f"{conn}-{t.text}", "pin", anchor, conn, t.text,
+                                      {"ctype": kind, "radius": 7.5, "label": u.bbox}))
+            continue
+        anchor = t.c
+        box = min(boxes, key=lambda b: _rect_dist(anchor, b["rect"]), default=None)
+        if box is not None and _rect_dist(anchor, box["rect"]) <= 10:
+            conn = box["connector"]
+            if not conn:
+                conn = f"?box@p{pno}:{int(box['rect'][0])},{int(box['rect'][1])}"
+                warnings.append(f"bare pin {t.text} on unlabeled box {tuple(round(v) for v in box['rect'])}")
+            terminals.append(Terminal(f"{conn}-{t.text}", "pin", anchor, conn, t.text,
+                                      {"ctype": "part", "radius": 9.5, "name": box.get("name", ""),
+                                       "label": t.bbox, "box": box["rect"]}))
+        else:
+            passthru.append(anchor)
+    # J/B codes standing alone in an oval (no pin number) are pass-throughs too
+    for j, u in enumerate(small):
+        if j not in consumed and not u.bold and u.dir == (1, 0) and RE_JB.match(u.text):
+            passthru.append(u.c)
+
+    for k, r in enumerate(octagons):
+        terminals.append(Terminal(f"p{pno}:S{k}", "splice", ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2),
+                                  extra={"rect": r}))
+
+    # ------------------------------------------------ conductor graph
+    uf = UF()
+    nbrs: dict[int, set] = {i: set() for i in range(len(segs))}
+
+    def join(i, j):
+        uf.u(i, j); nbrs[i].add(j); nbrs[j].add(i)
+
+    for si in range(len(segs)):
+        uf.f(si)
+    pin_lbls = [(t.extra["label"], 4.5 if "box" not in t.extra else 8.0) for t in terminals if t.kind == "pin"]
+
+    def at_pin(p, width):
+        return any(_rect_dist(p, lab) <= (r if width >= 2 else 4.5) for lab, r in pin_lbls)
+
+    for si, s in enumerate(segs):
+        for p in (s.a, s.b):
+            if at_pin(p, s.width):
+                continue           # wires are split at pins
+            for sj, s2 in enumerate(segs):
+                if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP and _may_join(s, s2, p, dots):
+                    join(si, sj)
+    # a wire is several overlapping strokes (white spine + colour + stripe edges): join strokes that lie
+    # on top of each other even when both ends sit at pins (no free end to join through)
+    for si, s1 in enumerate(segs):
+        if s1.width < 2:
+            continue
+        ax1 = _axis(s1)
+        if ax1 == "d":
+            continue
+        for sj in range(si + 1, len(segs)):
+            s2 = segs[sj]
+            if s2.width < 2 or _axis(s2) != ax1:
+                continue
+            if ax1 == "v":
+                if abs(s1.a[0] - s2.a[0]) > 1.0:
+                    continue
+                lo1, hi1 = sorted((s1.a[1], s1.b[1])); lo2, hi2 = sorted((s2.a[1], s2.b[1]))
+            else:
+                if abs(s1.a[1] - s2.a[1]) > 1.0:
+                    continue
+                lo1, hi1 = sorted((s1.a[0], s1.b[0])); lo2, hi2 = sorted((s2.a[0], s2.b[0]))
+            if min(hi1, hi2) - max(lo1, lo2) > 2.0:
+                join(si, sj)
+    # corners of striped wires: the white spine is mitred short, so perpendicular thick ends
+    # that meet within a wire's width are one wire turning a corner
+    thick_ends = [(si, p) for si, s in enumerate(segs) if s.width >= 2 for p in (s.a, s.b)
+                  if not at_pin(p, 1.0)]       # corners near a pin label still join
+    corner_pts = set()
+    for i, (si, p) in enumerate(thick_ends):
+        for sj, q in thick_ends[i + 1:]:
+            if sj != si and _dist(p, q) <= 6.0 and _axis(segs[si]) != _axis(segs[sj]):
+                join(si, sj)
+                corner_pts.add((si, p)); corner_pts.add((sj, q))
+    # pass-through markers join the segments ending at them
+    for c in passthru:
+        near = [si for si, s in enumerate(segs) if min(_dist(c, s.a), _dist(c, s.b)) <= 10.0]
+        for a in near:
+            for b2 in near:
+                if a < b2:
+                    join(a, b2)
+
+    seg_terms: dict[int, set] = {}
+    end_used = set()
+    claims = {}   # (si, end) -> (score, terminal index)
+
+    def claim(si, e, ti, score):
+        if (si, e) not in claims or score < claims[(si, e)][0]:
+            claims[(si, e)] = (score, ti)
+
+    for ti, term in enumerate(terminals):
+        if term.kind == "splice":
+            r = term.extra["rect"]
+            rr = (r[0] - 2, r[1] - 2, r[2] + 2, r[3] + 2)
+            for si, s in enumerate(segs):
+                for e, p in enumerate((s.a, s.b)):
+                    if _rect_dist(p, rr) == 0:
+                        claim(si, e, ti, 0)
+            continue
+        lab = term.extra["label"]
+        if "box" not in term.extra:              # pin in a circle / oval
+            # in-line joints / J/B pins: the wire on the chevron side stops a little further out
+            reach = 9.0 if term.extra.get("ctype") in ("joint", "jb") else 4.5
+            for si, s in enumerate(segs):
+                for e, p in enumerate((s.a, s.b)):
+                    d = _rect_dist(p, lab)
+                    if d <= reach:
+                        claim(si, e, ti, d)
+            continue
+        box = term.extra["box"]
+        bb = (box[0] - 2.5, box[1] - 2.5, box[2] + 2.5, box[3] + 2.5)
+        c = ((lab[0] + lab[2]) / 2, (lab[1] + lab[3]) / 2)
+        for si, s in enumerate(segs):
+            for e, p in enumerate((s.a, s.b)):
+                d = _rect_dist(p, lab)
+                if d <= 7:
+                    claim(si, e, ti, d)
+                elif _rect_dist(p, bb) == 0 and _pt_seg_dist(c, s.a, s.b) <= 7:
+                    claim(si, e, ti, 1 + _pt_seg_dist(c, s.a, s.b))
+    for (si, e), (score, ti) in claims.items():
+        seg_terms.setdefault(si, set()).add(ti)
+        end_used.add((si, e))
+
+    groups: dict[int, list[int]] = {}
+    for si in range(len(segs)):
+        groups.setdefault(uf.f(si), []).append(si)
+
+    def is_free_end(si, p):
+        if (si, p) in corner_pts:
+            return False
+        if any(_dist(p, c) <= 10.0 for c in passthru):
+            return False
+        if _inside_any(p, [b["rect"] for b in boxes], pad=1.5):
+            return False          # lead disappearing into a component body
+        for sj, s2 in enumerate(segs):
+            if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP:
+                return False
+        return True
+
+    pin_texts = {small[j].text for j in consumed}
+    ground_texts = [t for t in small if not t.bold and t.dir == (1, 0)
+                    and re.match(r"^[A-Za-z]{1,2}\d{1,2}$", t.text) and not RE_JOINT.match(t.text)]
+    # wire labels -> nearest harness segment (pin letters like "B" in a circle are not colours)
+    pin_letter_pts = [small[j].c for j in consumed]
+    body_rects = [b["rect"] for b in boxes]
+    wire_lbls = [l for l in read_wire_labels(page)
+                 if not any(_dist(l["c"], q) < 1.5 for q in pin_letter_pts)
+                 and not _inside_any(l["c"], body_rects, pad=-1.0)]   # labels of a device's internal leads
+    seg_labels: dict[int, list] = {}
+    for l in wire_lbls:
+        best, bd = None, 9.0
+        for si, sg in enumerate(segs):
+            if sg.width < 2:
+                continue
+            d = _pt_seg_dist(l["c"], sg.a, sg.b)
+            if d < bd:
+                best, bd = si, d
+        if best is not None:
+            seg_labels.setdefault(best, []).append(l)
+    term_segs: dict[int, set] = {}
+    for si, ts in seg_terms.items():
+        for ti in ts:
+            term_segs.setdefault(ti, set()).add(si)
+
+    def branch_owner(sids, tids):
+        """Each segment belongs to its nearest terminal along the wire (graph Voronoi)."""
+        import heapq
+        dist, owner, pq = {}, {}, []
+        for ti in tids:
+            for si in term_segs.get(ti, ()):
+                if si in sids:
+                    heapq.heappush(pq, (0.0, si, ti))
+        sset = set(sids)
+        while pq:
+            d, si, ti = heapq.heappop(pq)
+            if si in dist:
+                continue
+            dist[si], owner[si] = d, ti
+            L = _dist(segs[si].a, segs[si].b)
+            for sj in nbrs[si]:
+                if sj in sset and sj not in dist:
+                    heapq.heappush(pq, (d + L, sj, ti))
+        return owner, dist
+
+    def private_branches(sids, tids):
+        """Segments only on terminal T's own branch: on every path from T to the others, and on no
+        path between two other terminals. Tags are read only from these, so a lead shared by two
+        option variants isn't claimed by either."""
+        import heapq
+        sset = set(sids)
+        tid_list = [t for t in tids if term_segs.get(t, set()) & sset]
+        paths = {}
+        for t in tid_list:
+            dist, par, pq = {}, {}, [(0.0, si, None) for si in term_segs[t] & sset]
+            heapq.heapify(pq)
+            while pq:
+                d, si, pr = heapq.heappop(pq)
+                if si in dist:
+                    continue
+                dist[si], par[si] = d, pr
+                L = _dist(segs[si].a, segs[si].b)
+                for sj in nbrs[si]:
+                    if sj in sset and sj not in dist:
+                        heapq.heappush(pq, (d + L, sj, si))
+            for u in tid_list:
+                if u == t:
+                    continue
+                ends = [si for si in term_segs[u] & sset if si in dist]
+                if not ends:
+                    continue
+                si = min(ends, key=dist.get)
+                path = set()
+                while si is not None:
+                    path.add(si); si = par[si]
+                paths[(t, u)] = path
+        out = {}
+        for t in tid_list:
+            mine = [paths[(t, u)] for u in tid_list if u != t and (t, u) in paths]
+            if not mine:
+                continue
+            inter = set.intersection(*mine)
+            others = set()
+            for (a, b), pth in paths.items():
+                if a != t and b != t:
+                    others |= pth
+            out[t] = inter - others
+        return out
+
+    def label_of(seglist, dist=None):
+        col, tags, best = "", [], 1e18
+        for si in seglist:
+            for l in seg_labels.get(si, ()):
+                tags += [t for t in l["tags"] if t not in tags]
+                key = dist.get(si, 0) if dist else 0
+                if l["color"] and key < best:
+                    best, col = key, l["color"]
+        return col, tags
+
+    name_lines = [l for l in read_name_lines(page) if not _inside_any(l["c"], body_rects, pad=-1.0)]
+    arrow_strokes = []
+    for g in page.get_drawings():
+        if not g.get("color") or (g.get("width") or 0) < 0.8:
+            continue
+        for it in g["items"]:
+            if it[0] == "l":
+                a, b = it[1], it[2]
+                L = math.hypot(a.x - b.x, a.y - b.y)
+                if 2.5 < L < 16 and abs(a.x - b.x) > 0.8 and abs(a.y - b.y) > 0.8:
+                    arrow_strokes.append(((a.x, a.y), (b.x, b.y)))
+    # arrowhead = two diagonal strokes meeting at a common tip, mirrored about the wire
+    tips = []
+    for i, (a1, b1) in enumerate(arrow_strokes):
+        for a2, b2 in arrow_strokes[i + 1:]:
+            for t1, o1 in ((a1, b1), (b1, a1)):
+                for t2, o2 in ((a2, b2), (b2, a2)):
+                    if _dist(t1, t2) < 0.6 and _dist(o1, o2) > 3 and abs((o1[1] + o2[1]) / 2 - t1[1]) + \
+                            abs((o1[0] + o2[0]) / 2 - t1[0]) > 2:
+                        tips.append(t1)
+
+    def has_arrowhead(p, other):
+        """Chevron drawn on the wire a little before its end, pointing at the end."""
+        dx, dy = p[0] - other[0], p[1] - other[1]
+        L = math.hypot(dx, dy) or 1
+        ux, uy = dx / L, dy / L
+        for t in tips:
+            along = (t[0] - p[0]) * ux + (t[1] - p[1]) * uy
+            across = abs((t[0] - p[0]) * uy - (t[1] - p[1]) * ux)
+            if -28 <= along <= 4 and across <= 2.0:
+                return True
+        return False
+
+    def find_destination(p, other):
+        """A harness wire ending in an arrowhead points at a component drawn elsewhere; its name is printed
+        just past the arrow (in line with the wire, or over a bracket grouping several arrows)."""
+        dx, dy = p[0] - other[0], p[1] - other[1]
+        L = math.hypot(dx, dy) or 1
+        ux, uy = dx / L, dy / L
+        best = []
+        for l in name_lines:
+            cx, cy = l["c"]
+            along = (cx - p[0]) * ux + (cy - p[1]) * uy           # distance past the end
+            across = abs((cx - p[0]) * uy - (cy - p[1]) * ux)      # sideways offset
+            bx0, by0, bx1, by1 = l["bbox"]
+            # near edge of the text along the wire direction
+            near_edge = min(abs((bx - p[0]) * ux + (by - p[1]) * uy) for bx in (bx0, bx1) for by in (by0, by1))
+            if along <= 0:
+                continue
+            in_line = across <= 9 and near_edge <= 30           # rotated name straight past the arrow
+            over_bracket = near_edge <= 26 and across <= 140      # label over a bracket of arrows
+            if in_line:
+                best.append((0, near_edge, l))
+            elif over_bracket:
+                best.append((1, near_edge + across * 0.15, l))
+        if not best:
+            return None
+        best.sort(key=lambda b: (b[0], b[1]))
+        tier, _, first = best[0]
+        names = [first["text"]]
+        if tier == 0:
+            # parallel lines next to it: "(Liquid Tube ...)" continues the name, anything else is a 2nd target
+            for t2, _, l in best[1:]:
+                if t2 == 0 and l is not first and _bbox_gap(l["bbox"], first["bbox"]) < 4:
+                    if l["text"].startswith("("):
+                        names[0] += " " + l["text"]
+                    else:
+                        names.append(l["text"])
+        return names
+
+    wires: list[Wire] = []
+    seen_pairs = {}
+    for root, sids in groups.items():
+        terms = set()
+        for si in sids:
+            terms |= seg_terms.get(si, set())
+        real = {k for k in terms if terminals[k].kind in ("pin", "splice")}
+        thick = max(segs[si].width for si in sids)
+        extra_terms = set()
+        for si in sids:
+            for e, p in enumerate((segs[si].a, segs[si].b)):
+                if (si, e) in end_used or not is_free_end(si, p):
+                    continue
+                if (p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2:
+                    side = "L" if p[0] <= EDGE_LEFT else "R"
+                    terminals.append(Terminal(f"p{pno}:{side}{round(p[1])}", "offpage", p,
+                                              extra={"side": side, "y": round(p[1], 1)}))
+                    extra_terms.add(len(terminals) - 1)
+                    term_segs.setdefault(len(terminals) - 1, set()).add(si)
+                    continue
+                g = min(ground_texts, key=lambda t: _dist(p, t.c), default=None)
+                if g and _dist(p, g.c) < 16 and g.c[1] > p[1] - 2:
+                    terminals.append(Terminal(f"GND:{g.text}", "ground", p, connector=f"GND:{g.text}"))
+                    extra_terms.add(len(terminals) - 1)
+                    term_segs.setdefault(len(terminals) - 1, set()).add(si)
+                    continue
+                if thick >= 2 and real:
+                    other = segs[si].b if e == 0 else segs[si].a
+                    dest = find_destination(p, other) if has_arrowhead(p, other) else None
+                    if dest:
+                        terminals.append(Terminal(f"p{pno}:REF{round(p[0])},{round(p[1])}", "ref", p,
+                                                  extra={"dest": dest}))
+                        extra_terms.add(len(terminals) - 1)
+                        term_segs.setdefault(len(terminals) - 1, set()).add(si)
+                        continue
+                    terminals.append(Terminal(f"p{pno}:E{round(p[0])},{round(p[1])}", "end", p))
+                    extra_terms.add(len(terminals) - 1)
+                    term_segs.setdefault(len(terminals) - 1, set()).add(si)
+        terms |= extra_terms
+        if not (real or any(terminals[k].kind in ("ground", "offpage") for k in terms)):
+            continue
+        if len(terms) < 2:
+            continue
+        col, gtags = label_of(sids)
+        path = [[round(v, 1) for v in (*segs[si].a, *segs[si].b)] for si in sids]
+        tl = sorted(terms, key=lambda k: terminals[k].id)
+        ids = list(dict.fromkeys(terminals[k].id for k in tl))
+        if len(ids) < 2:
+            continue
+        conns = {terminals[k].connector for k in tl}
+        if len(conns) == 1 and "" not in conns:
+            kind = "internal"
+        elif thick < 2:
+            kind = "jb"            # thin lines: junction-block busbars / short leads
+        else:
+            kind = "wire"
+        if len(ids) == 2:
+            key = tuple(ids)
+            if key in seen_pairs:          # duplicate piece of the same wire: keep whichever has the label
+                w0 = wires[seen_pairs[key]]
+                if not w0.color and col:
+                    w0.color = col
+                w0.tags += [t for t in gtags if t not in w0.tags]
+                continue
+            seen_pairs[key] = len(wires)
+            wires.append(Wire(ids[0], ids[1], col, kind, path, gtags))
+        else:
+            hub = f"p{pno}:N{len(wires)}"
+            terminals.append(Terminal(hub, "splice", _centroid([terminals[k].xy for k in tl]),
+                                      extra={"implicit": True}))
+            owner, dist = branch_owner(sids, tl)
+            private = private_branches(sids, tl)
+            done = set()
+            for k in tl:
+                tid = terminals[k].id
+                if tid in done:
+                    continue
+                done.add(tid)
+                mine = [si for si in sids if owner.get(si) is not None and terminals[owner[si]].id == tid]
+                bcol, _ = label_of(mine, dist)
+                _, btags = label_of(private.get(k, ()))
+                bpath = [[round(v, 1) for v in (*segs[si].a, *segs[si].b)] for si in mine] or path
+                wires.append(Wire(hub, tid, bcol or col, kind, bpath, btags or []))
+
+    # ------------------------------------------------ shielded cables
+    # a shield is one dashed polyline: three sides of a box around the shielded wires, then a run to the drain
+    shield_texts = [l for l in read_name_lines(page) if "Shield" in l["text"]]
+    sid = 0
+    dashed_lines = []
+    for g in page.get_drawings():
+        da = str(g.get("dashes") or "[] 0")
+        if da.startswith("[]") or not g.get("color"):
+            continue
+        dashed_lines += [((it[1].x, it[1].y), (it[2].x, it[2].y)) for it in g["items"] if it[0] == "l"]
+    # split into separate polylines (one per shield)
+    ufd = UF()
+    for i, (a, b) in enumerate(dashed_lines):
+        ufd.f(i)
+        for j in range(i):
+            c, d2 = dashed_lines[j]
+            if min(_pt_seg_dist(a, c, d2), _pt_seg_dist(b, c, d2), _pt_seg_dist(c, a, b), _pt_seg_dist(d2, a, b)) < 1.0:
+                ufd.u(i, j)
+    polys = {}
+    for i in range(len(dashed_lines)):
+        polys.setdefault(ufd.f(i), []).append(dashed_lines[i])
+    for dl in polys.values():
+        if len(dl) < 3:
+            continue
+        xs = [q[0] for ln in dl for q in ln]; ys = [q[1] for ln in dl for q in ln]
+        bb = (min(xs), min(ys), max(xs), max(ys))
+        if not any(_rect_dist(t["c"], bb) < 20 for t in shield_texts):
+            continue
+        # shielded wires cross the box twice (in and out); a drain run crosses a wire at most once
+        members = []
+        for wi, w in enumerate(wires):
+            if w.kind != "wire":
+                continue
+            crossed = set()
+            for x0, y0, x1, y1 in w.path:
+                for li, (a, b) in enumerate(dl):
+                    if _segs_cross((x0, y0), (x1, y1), a, b):
+                        crossed.add(li)
+            if len(crossed) >= 2:
+                members.append(wi)
+        if not members:
+            continue
+        # drain: the polyline end that doesn't touch the rest of it
+        ends_ = []
+        for i, (a, b) in enumerate(dl):
+            for q in (a, b):
+                if not any(j != i and _pt_seg_dist(q, *dl[j]) < 1.0 for j in range(len(dl))):
+                    ends_.append(q)
+        sh_id = f"p{pno}:SH{sid}"; sid += 1
+        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        terminals.append(Terminal(sh_id, "shield", (cx, cy), extra={"rect": bb}))
+        for wi in members:
+            wires[wi].shield = sh_id
+        drain = None
+        for q in ends_:
+            best, bd = None, 9.0
+            for t in terminals:
+                if t.kind == "pin":
+                    d0 = _rect_dist(q, t.extra["label"])
+                elif t.kind in ("ground", "splice"):
+                    d0 = _dist(q, t.xy) - (6 if t.kind == "splice" else 0)
+                else:
+                    continue
+                if d0 < bd:
+                    best, bd = t, d0
+            if best is None:                         # drain landing on a wire (junction dot): use that wire
+                for w in wires:
+                    if w.kind == "wire" and any(_pt_seg_dist(q, (x0, y0), (x1, y1)) < 3.5 for x0, y0, x1, y1 in w.path):
+                        tb = next((t for t in terminals if t.id == w.b and t.kind in ("pin", "ground", "splice")), None)
+                        ta = next((t for t in terminals if t.id == w.a and t.kind in ("pin", "ground", "splice")), None)
+                        best = tb or ta
+                        if best:
+                            break
+            if best is not None:
+                drain = best
+                wires.append(Wire(sh_id, best.id, "", "drain",
+                                  [[round(v, 1) for v in (*a, *b)] for a, b in dl]))
+                break
+        if drain is None:
+            warnings.append(f"shield {sh_id} drain not found")
+
+    # merge wires that share both terminals with a hub duplicate (stripe edges) handled by seen_pairs
+    # dangling harness ends that meet each other = splice whose symbol we missed
+    ends = [t for t in terminals if t.kind == "end"]
+    uf2 = UF()
+    for i, a in enumerate(ends):
+        uf2.f(i)
+        for j in range(i):
+            if _dist(a.xy, ends[j].xy) <= 14:
+                uf2.u(i, j)
+    clusters = {}
+    for i in range(len(ends)):
+        clusters.setdefault(uf2.f(i), []).append(ends[i])
+    rename = {}
+    for k, members in enumerate(clusters.values()):
+        if len(members) < 2:
+            continue
+        sid = f"p{pno}:J{k}"
+        terminals.append(Terminal(sid, "splice", _centroid([m.xy for m in members]), extra={"implicit": True}))
+        for m in members:
+            rename[m.id] = sid
+    if rename:
+        for w in wires:
+            w.a = rename.get(w.a, w.a)
+            w.b = rename.get(w.b, w.b)
+        terminals = [t for t in terminals if t.id not in rename]
+
+    # pin function labels (CANH, PSW, ACP ...) printed inside the body next to each pin
+    func_cands = [t for j, t in enumerate(small) if not t.bold and j not in consumed and t.dir == (1, 0)
+                  and re.fullmatch(r"[A-Z][A-Z0-9+\-\u2013/()*#]{0,9}", t.text)
+                  and not RE_PIN.match(t.text) and not RE_JB.match(t.text)]
+    bodies = [b["rect"] for b in boxes]
+    taken = {}
+    for ti, term in enumerate(terminals):
+        if term.kind != "pin" or term.extra.get("ctype") in ("jb", "joint"):
+            continue
+        ax, ay = term.xy
+        body = min(bodies, key=lambda r: _rect_dist((ax, ay), r), default=None)
+        if body is None or _rect_dist((ax, ay), body) > 12:
+            continue
+        best, bd = None, 15.0
+        for t in func_cands:
+            cx, cy = t.c
+            if not (body[0] - 1 <= cx <= body[2] + 1 and body[1] - 1 <= cy <= body[3] + 1):
+                continue
+            side = ax < body[0] - 0.5 or ax > body[2] + 0.5          # pin on the left/right edge
+            # labels sit straight above/below a top/bottom pin, or straight beside a side pin
+            d = math.hypot(cx - ax, (cy - ay) * 1.6) if side else math.hypot((cx - ax) * 1.6, cy - ay)
+            if d < bd:
+                best, bd = t, d
+        if best is not None:
+            k = id(best)
+            if k not in taken or taken[k][0] > bd:
+                taken[k] = (bd, ti, best.text)
+    for bd, ti, txt in taken.values():
+        terminals[ti].extra["func"] = norm_dash(txt)
+
+    # relay / switch internals (coil, contacts, wipers) -> state-dependent connectivity
+    from .behavior import analyze
+    body_of, pins_by_body = {}, {}
+    for t in terminals:
+        if t.kind == "pin" and t.connector and "box" in t.extra:
+            body_of.setdefault(t.connector, t.extra["box"])
+    for t in terminals:
+        if t.kind == "pin" and t.connector in body_of:
+            pins_by_body.setdefault(t.connector, []).append((t.pin, t.xy))
+    # lettered pins (switch assemblies like D55) sit on their body too
+    for t in terminals:
+        if t.kind == "pin" and t.connector not in body_of and t.extra.get("ctype") == "connector":
+            b = min(boxes, key=lambda bb: _rect_dist(t.xy, bb["rect"]), default=None)
+            if b is not None and _rect_dist(t.xy, b["rect"]) <= 8:
+                body_of.setdefault(t.connector, b["rect"])
+                pins_by_body.setdefault(t.connector, []).append((t.pin, t.xy))
+    try:
+        behaviors = analyze(page, body_of, pins_by_body)
+    except Exception as ex:  # never let symbol analysis break extraction
+        behaviors = {}
+        warnings.append(f"behaviour analysis failed: {ex}")
+
+    # components seen on this page (code -> name)
+    comps = {}
+    for lab in labels:
+        for code, letter in lab["codes"]:
+            comps.setdefault(code, {"name": lab["name"], "letter": letter})
+    for b in boxes:
+        if b.get("connector") and b["connector"] not in comps:
+            comps[b["connector"]] = {"name": b["name"], "letter": ""}
+
+    return {
+        "page": pno,
+        "title": title,
+        "terminals": [asdict(t) for t in terminals],
+        "wires": [asdict(w) for w in wires],
+        "components": comps,
+        "warnings": warnings,
+        "variants": read_variant_legend(page),
+        "behaviors": behaviors,
+    }
+
+
+def consumed_texts(small, consumed):
+    return {small[j].text for j in consumed}
+
+
+def _inside_any(p, rects, pad=1.0):
+    return any(r[0] - pad <= p[0] <= r[2] + pad and r[1] - pad <= p[1] <= r[3] + pad for r in rects)
+
+
+def _centroid(ps):
+    return (sum(p[0] for p in ps) / len(ps), sum(p[1] for p in ps) / len(ps))
+
+
+if __name__ == "__main__":
+    import json, sys
+    doc = fitz.open(sys.argv[1])
+    for pn in map(int, sys.argv[2:]):
+        r = extract_page(doc[pn - 1], pn)
+        print(json.dumps({k: r[k] for k in ("page", "title", "components", "warnings")}, indent=1))
+        for w in r["wires"]:
+            print(f"  {w['kind']:8} {w['a']:>24} --[{w['color']:5}]-- {w['b']}")

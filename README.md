@@ -1,0 +1,168 @@
+# wired
+
+Turns a multi-page vehicle **electrical wiring diagram (EWD)** PDF into one connected wiring graph,
+then lets you click any pin, connector, fuse, relay or ground and see where it goes, across every page.
+
+Built and tested against the 2012 Subaru BRZ / Toyota 86 EWD (Toyota-style vector diagrams drawn in
+Illustrator). Other Toyota, Lexus, Scion and Subaru-built-by-Toyota manuals use the same conventions and
+should mostly work; see *Adapting to other manuals*.
+
+```
+uv sync
+uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on first run, opens the inspector
+```
+
+## What you get
+
+**Inspector** (`wired serve`): a local web app at http://127.0.0.1:8765
+- **Search** by connector code (`A49`), name (`horn`, `ecm`), fuse/relay (`HORN NO.1`), pin (`1D-1`) or ground (`GND`).
+- **Click a pin on the page** to trace its circuit: the wires light up on every page they cross, and the panel
+  lists every device pin the circuit reaches, the wire colors, and the in-line/J/B connectors it passes through.
+- **Component view:** every pin with its destination, a neighbor graph of what the component is wired to,
+  harness/ground location from the legend tables, and the connector-locator page.
+- **Schematic view** (toggle in the toolbar): a diagram built from the graph that shows a component's
+  whole circuit in one place, across every page it appears on, with no page-hopping. Each pin is drawn as a tree:
+  - pin function labels (`PSW`, `ACP`, `CANH`) taken from the drawings;
+  - wire colors and the pages each wire is drawn on (click a page number to open that drawing);
+  - in-line connectors (harness joints `DA1-7`, J/B pins, junction connectors) as dashed boxes along the
+    wire, with hops inside one junction connector folded into a single box (`⇢2` shows the exit pin);
+  - **follow through devices** (off / 1 hop / 2 hops) continues past small point-to-point devices such as
+    switches, sensors, fuses and relays to where their other pins go. For example, A/C Amplifier `D19-2 PSW`
+    → `DA1-7` → Pressure Switch `A7-1 AC` ⇢ `A7-3 ACP` → ECM `A33-8 ACP`. Shared buses (CAN, power feeds)
+    aren't followed through;
+  - ground nets collapsed to one ground symbol listing the ground points.
+
+  Click any device to re-center the schematic on it; a small device (8 pins or fewer) shows all its pins with
+  the one you arrived on highlighted. **← Back**, the breadcrumb trail and your browser's back button retrace
+  your steps. Tick **all pins** to see every pin of a large ECU.
+- **Vehicle options** (header): pick A/T or M/T, with or without Smart Entry, Automatic or Manual A/C, and
+  so on (19 options read from the manual), and wires for other variants are hidden from traces and schematics.
+  Wires carry their option tags (`(∗2)`, `(A/T)`, `(M/T)`), resolved through each page's `∗n :` legend, and
+  whole pages inherit their system's variant ("Starting (w/o Smart Entry & Start System)"). Schematic wires
+  show their condition in orange.
+- Left panel browses pages by system (from the PDF bookmarks). Use `←`/`→` to change page and `/` to search.
+- Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`, and add `&view=schem` to open the schematic.
+
+**CLI**
+```
+wired build  manual.pdf -o out          # out/graph.json, out/edges.csv, out/components.csv
+wired query  out/graph.json RELAY:HORN  # every pin of a component and where it goes
+wired query  out/graph.json A49-2       # one circuit: colors, pass-throughs, destinations, pages
+wired debug  manual.pdf 302             # page302_debug.png with the extraction drawn on top
+```
+
+## How it works
+
+The BRZ manual is a **vector** PDF, so nothing is OCR'd or guessed from pixels. Every label and stroke has exact
+coordinates.
+
+1. **Per-page extraction** (`wired/extract.py`)
+   - *Wires*: thick strokes (5.1 pt colored, or the 5.13 pt white spine under striped wires); 0.85 pt
+     strokes are J/B busbars and component leads. Stripes, chevrons, ovals and body outlines are filtered out.
+   - *Pins*: a pin number plus the code to its right. A single letter resolves through the bold label
+     (`A9(A), A10(B)`), a J/B code like `1D` or a joint code like `AD2` is used as is, and a bare number belongs to
+     the nearest component body.
+   - *Components*: light-blue bodies and outlined boxes, named by the nearest bold code or, for fuses and relays
+     inside a J/B, by their text (`7.5A HORN NO.1` → `FUSE:HORN NO.1`).
+   - *Topology*: wires break at pins and join at corners, at splice octagons and at junction dots.
+     A wire that only touches the side of another wire is **not** joined (crossings are not connections).
+   - *Off-page ends*: wires running into the `{` marks at a page edge, plus grounds (`GND:A7`) and splices.
+2. **Stitching** (`wired/build.py`)
+   - Pins have vehicle-wide IDs (`A49-2`, `3D-31`, `FUSE:HORN NO.1-2`), so the same pin drawn on 10 pages
+     becomes one node automatically.
+   - Facing pages are joined where a wire leaves the right edge of page *n* and enters the left edge of
+     page *n+1* at the same height and in the same color.
+   - Legend pages supply J/B, harness-joint and ground locations.
+3. **Tracing** (`graphquery.py`, mirrored in the viewer) walks wires through splices, J/B connectors,
+   harness joints and junction connectors, and stops at device pins and grounds.
+
+## Graph format (`out/graph.json`)
+
+| key | contents |
+|---|---|
+| `nodes` | `id → {kind: pin/splice/ground/offpage/end, connector, pin, ctype, func, at: [[page, x, y], …]}` |
+| `edges` | `{a, b, color, kind: wire/jb/internal, page, path: [[x0,y0,x1,y1], …], cond: [[feature, present], …]}` (PDF points) |
+| `components` | `id → {type, name, pins, pages, location, see_page, device}` |
+| `pages` | `page → {title, system, warnings, cond, variants}` |
+| `features` | option features and the values seen, e.g. `"Automatic transmission (A/T)": [false, true]` |
+
+`edges.csv` and `components.csv` hold the same data for spreadsheets or loading into networkx, Neo4j or Gephi.
+
+## Switches, relays and power states
+
+Components whose connections depend on state are read from their symbols (`wired/behavior.py`):
+
+- **Relays:** the coil (the helix between two leads) and the contacts (the blade hinged on one contact circle).
+  A blade resting on a contact means normally closed; one near a contact means normally open. Changeovers come
+  out as both, e.g. FAN NO.2 `3 → 4` NC and `3 → 5` NO, and ST CUT `3 → 4` NC. The build also records what
+  drives each coil, e.g. ST relay coil ← ECM `A35-26 STA`, with its ground side through the clutch start switch
+  (M/T) or the inhibitor relay (A/T).
+- **Selector switches:** wipers hinged on a common terminal that sweep several contacts, and whether they're
+  ganged. The ignition switch `D55` is AM1 → {ACC, IG1} and AM2 → {IG2, ST2}, ganged.
+- **Key positions** (LOCK / ACC / ON / START) for a key switch come from its terminal names. They're
+  marked *inferred*, so check them against the repair manual's continuity table.
+- **Push-button start power states** (OFF / ACC / ON / START) map to the ignition relays found by name
+  (IGS / IG2 / ST), also marked as inferred.
+
+In the inspector, a component's **Behaviour** panel shows the coil, contacts, drivers or position table.
+**Vehicle options → Ignition / power state** picks a state; the schematic then follows a relay or switch only
+through the contacts closed in that state, and labels each internal path ("when energised", "ON/START").
+`wired query out/graph.json D55` prints the position table.
+
+## Cross-references and shields
+
+- **Arrow references.** A wire that ends in an arrowhead pointing at a name ("FAN NO. 2 Relay", "Speed Sensors")
+  continues on another system's page. These become `ref` nodes with the destination matched to a component;
+  where the same source already reaches it on the drawn page, `reaches` holds the exact pin
+  (e.g. the ECM fan output → `RELAY:FAN NO.2-2`). About 97 arrows; 48 resolve to a pin, 42 to a component.
+- **Shielded cables.** Each dashed "(Shielded)" box becomes a `shield` node. Wires that cross the box are marked
+  `shield`, and the dashed drain run is a `drain` edge to its pin or ground (41 shields, 39 with a drain).
+
+## Accuracy and known gaps
+
+These numbers are for the BRZ manual, 260 circuit pages, which build in about 5 s:
+~1,950 unique pins, 390 components, ~4,400 wire segments, 668 page-edge continuations joined.
+
+Pages checked against the drawings: 53, 54, 66, 75, 94, 99–101, 105, 106, 109, 115, 117, 144, 158, 173, 176, 186,
+226, 288, 289, 302, 336, 338 (see `tests/`).
+
+- **Loose ends: none.** Wire corners drawn only as stripes, diagonal jogs, or plain white wires drawn as two
+  outline strokes are all followed.
+- **Page-edge stubs:** all 720 are joined to the facing page, and every join stays within one system.
+- **Option tags** are read from labels next to wires. A few variant drawings aren't labeled on every page
+  (for example the ECU-B fuse's TPWS variant, or `D5-22`, labeled `ACC(∗2) KSW(∗3)`), so `wired audit` still
+  lists 3 pins whose wire colors differ between pages. All three are real variants.
+- **Grounds are one big net.** The ground junction connectors really do tie many ground wires together,
+  so tracing a ground pin reaches most of the car. That's correct, but noisy.
+- **Inside devices:** the graph shows that a relay's pins 1/2 or a fuse's 1/2 belong to the same device, but
+  it doesn't model coil versus contact. In the viewer, click the other pin to keep tracing.
+
+`wired audit out/graph.json` cross-checks every page: the same pin should carry the same wire color on every page
+it's drawn on (unless the pages are mutually exclusive variants), harness joints should have two sides, and so on.
+When something looks wrong, run `wired debug manual.pdf <page>` and compare the overlay with the page.
+Green rings are pins, blue are splices, orange are page-edge continuations, red are loose ends, and magenta
+lines are J/B or internal traces.
+
+## Adapting to other manuals
+
+The constants at the top of `wired/extract.py` are where to start: `BLUE_FILL` and `GRAY_FILL` (body and J/B
+colors), stroke widths, the `COLOR_CODES` table, and the code regexes (`RE_JB`, `RE_JOINT`). Run
+`wired debug` on a simple single-page system first (horn, back-up lights), then a power-source page, then a
+multi-page ECU system.
+
+Scanned (raster) manuals would need a vision step that produces the same per-page JSON that
+`extract_page()` returns; everything downstream would work unchanged.
+
+## Layout
+
+```
+wired/
+  extract.py     per-page vector → netlist
+  build.py       stitch pages, parse legends, write graph.json + CSVs
+  graphquery.py  circuit tracing + `wired query`
+  server.py      local HTTP server (renders PDF pages on demand)
+  debug.py       overlay renderer
+  static/        inspector UI (index.html, bundled d3)
+tests/           regression tests on hand-checked BRZ pages
+manuals/         your PDFs (git-ignored)
+```
