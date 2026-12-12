@@ -218,9 +218,12 @@ def test_power_states_from_ecu_outputs(tmp_path):
     from wired.build import build
     g = build(PDF, str(tmp_path), log=lambda *a: None)
     ps = g["components"]["_power_states"]
-    assert ps["outputs"] == {"ACC": ["D41-4"], "IG1": ["D41-6"], "IG2": ["D48-9"], "ST": ["A35-26"]}
-    on = next(s for s in ps["states"] if s["name"] == "ON")
-    assert set(on["drive"]) == {"D41-4", "D41-6", "D48-9"}
+    assert ps["outputs"] == {"ACC": ["D41-4"], "IG1": ["D41-6"], "IG2": ["D48-9"], "ST": ["A35-26"],
+                             "MAIN": ["A35-13"], "ETCS": ["A35-17"], "INJ": ["A35-5"]}
+    st = {s["name"]: s for s in ps["states"]}
+    assert set(st["ON"]["drive"]) - set(st["ON"]["ecu"]) == {"D41-4", "D41-6", "D48-9"}
+    assert "A35-26" in st["START"]["drive"] and "A35-26" not in st["RUN"]["drive"]     # STA only while cranking
+    assert "D41-4" not in st["START"]["drive"]                                             # ACC cut while cranking
     # IG1 NO.4 is not ECU-driven: its coil hangs off the 10A HEATER fuse behind IG1 NO.3
     assert "RELAY:IG1 NO.4" not in sum(ps["relays"].values(), [])
 
