@@ -1896,9 +1896,14 @@ def extract_page(page, pno: int) -> dict:
 
     # components seen on this page (code -> name)
     comps = {}
+    n_codes = {}
     for lab in labels:
         for code, letter in lab["codes"]:
-            comps.setdefault(code, {"name": lab["name"], "letter": letter})
+            # a label naming this connector alone ("z5(D) Cruise Control Main Switch") is more specific than one
+            # it shares with others ("D51(A), z5(D) Roll Connector": the plug where the two meet)
+            if code not in comps or len(lab["codes"]) < n_codes[code]:
+                comps[code] = {"name": lab["name"], "letter": letter}
+                n_codes[code] = len(lab["codes"])
     for b in boxes:
         if b.get("connector") and b["connector"] not in comps:
             comps[b["connector"]] = {"name": b["name"], "letter": ""}
