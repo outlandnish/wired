@@ -305,3 +305,26 @@ def classify_resistor(page, r):
             if x0 + 2 < p[0] < x1 - 2 and y0 - 1.5 <= p[1] <= y1 + 1.5 and min(_dist(p, e) for e in ends) > 3:
                 return "tapped"
     return "resistor"
+
+
+def find_ground_symbols(page):
+    """Ground symbols: three or more horizontal thin lines stacked ~2-4 pt apart, centred on one x, each
+    shorter than the one above. Returns the attachment point (centre of the top line)."""
+    hs = [s for s in geometry(page).strokes if s.kind == "l" and s.width < 1.5 and abs(s.a[1] - s.b[1]) < 0.2
+          and 2 <= abs(s.a[0] - s.b[0]) <= 22]
+    hs = [((min(s.a[0], s.b[0]) + max(s.a[0], s.b[0])) / 2, s.a[1], abs(s.a[0] - s.b[0])) for s in hs]
+    hs.sort(key=lambda h: (round(h[0]), h[1]))
+    out, used = [], set()
+    for i, (x, y, L) in enumerate(hs):
+        if i in used:
+            continue
+        stack, cy, cl = [i], y, L
+        for j, (x2, y2, L2) in enumerate(hs):
+            if j in stack or j in used:
+                continue
+            if abs(x2 - x) < 1.0 and 1.8 <= y2 - cy <= 4.2 and L2 < cl - 0.8:
+                stack.append(j); cy, cl = y2, L2
+        if len(stack) >= 3:
+            used.update(stack)
+            out.append({"top": (x, y), "c": (x, (y + cy) / 2), "box": (x - L / 2, y, x + L / 2, cy)})
+    return out

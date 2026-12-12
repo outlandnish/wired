@@ -205,7 +205,7 @@ def read_texts(page) -> list[Text]:
 
 
 from .symbols import (_find_ovals, _find_diodes, _clip_out, _find_dots, _find_octagons,  # noqa: E402
-                      find_resistors, classify_diode, classify_resistor)
+                      find_resistors, classify_diode, classify_resistor, find_ground_symbols)
 _geo_cache = {}
 
 
@@ -717,6 +717,28 @@ def extract_page(page, pno: int) -> dict:
     for k, r in enumerate(octagons):
         terminals.append(Terminal(f"p{pno}:S{k}", "splice", ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2),
                                   extra={"rect": r}))
+    # case grounds: a ground symbol hung straight off a device body (no ground-point code) grounds the device:
+    # it gets pin "E" wired to the shared body-ground node GND:BODY
+    case_grounds = []
+    for gs in find_ground_symbols(page):
+        tx, ty = gs["top"]
+        for sg in segs:
+            if sg.width >= 2 or abs(sg.a[0] - sg.b[0]) > 0.3:
+                continue
+            lo, hi = sorted((sg.a[1], sg.b[1]))
+            if abs(sg.a[0] - tx) > 0.6 or abs(hi - ty) > 1.0:
+                continue
+            body = next((b for b in boxes if b["connector"] and b["rect"][0] < tx < b["rect"][2]
+                         and abs(b["rect"][3] - lo) <= 1.5), None)
+            if body:
+                conn, top = body["connector"], (tx, lo)
+                terminals.append(Terminal(f"{conn}-E", "pin", top, conn, "E",
+                                          {"ctype": "part", "radius": 2.5, "name": body.get("name", ""), "case_ground": True,
+                                           "label": (top[0] - 0.5, top[1] - 0.5, top[0] + 0.5, top[1] + 0.5)}))
+                terminals.append(Terminal("GND:BODY", "ground", (tx, ty), "GND:BODY", "",
+                                          {"label": (tx - 0.5, ty - 0.5, tx + 0.5, ty + 0.5)}))
+                case_grounds.append(conn)
+                break
     # resistors: a two-pin part per zigzag whose both ends meet a lead (pins 1, 2)
     lead_ends = [q for sg in segs for q in (sg.a, sg.b)]
     for k, rz in enumerate(find_resistors(page)):

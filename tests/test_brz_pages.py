@@ -346,3 +346,14 @@ def test_symbol_variants():
     # meter indicators on the circuit pages are LEDs (arrowheads drawn as small outlined triangles there)
     led = [x for x in S._find_diodes(doc[326]) if S.classify_diode(doc[326], x) == "led"]
     assert len(led) >= 5
+
+
+def test_case_grounded_switches(tmp_path):
+    # a ground symbol hung straight off a switch body grounds it: pin E -> GND:BODY, and the blade is read
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    C = g["components"]
+    assert C["C22"]["behavior"]["switches"] == [{"common": "E", "no": [], "nc": ["1"]}]    # oil pressure: closed at rest
+    assert C["D31"]["behavior"]["switches"] == [{"common": "E", "no": [], "nc": ["1"]}]    # parking brake
+    assert C["G18"]["behavior"]["switches"] == [{"common": "E", "no": ["1"], "nc": []}]    # door courtesy
+    assert any({e["a"], e["b"]} == {"G18-E", "GND:BODY"} for e in g["edges"])
