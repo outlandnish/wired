@@ -403,3 +403,13 @@ def test_page_edges():
     assert not any(t["id"] in ("p246:R407", "p246:R432") for t in r["terminals"])
     w, r = links(328)
     assert not any(t["id"] in ("p328:L373", "p328:R373") for t in r["terminals"])
+
+
+def test_body_cut_continuations():
+    # the meter's internal supply rail reaches the wavy line where the meter body is cut: it continues
+    w, r = links(328)
+    ids = {t["id"] for t in r["terminals"]}
+    assert {"p328:L280", "p328:R280", "p328:L296", "p328:R296"} <= ids
+    # leads ending at a "{" brace outside any body are not body cuts
+    w, r = links(56)
+    assert not ({"p56:L152", "p56:L305", "p56:L373"} & {t["id"] for t in r["terminals"]})

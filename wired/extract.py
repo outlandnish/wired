@@ -497,6 +497,15 @@ def extract_page(page, pno: int) -> dict:
     texts = read_texts(page)
     segs, blue, gray, octagons, dots = read_geometry(page)
     dashed_strokes = [(st.a, st.b) for st in geometry(page).strokes if st.dashed and st.kind == "l"]
+    cut_curves = [(st.a, st.b) for st in geometry(page).strokes          # the wavy cut, flattened
+                  if st.kind == "c" and (min(st.a[0], st.b[0]) < 60 or max(st.a[0], st.b[0]) > 535)]
+
+    def _at_cut(q):
+        """On the wavy line where a device body is cut by the page break (not a "{" continuation brace:
+        that end lies outside any body)."""
+        return (q[0] < 60 or q[0] > 535) and _inside_any(q, blue, pad=3.0) \
+            and any(_pt_seg_dist(q, a, b) < 2.5 for a, b in cut_curves)
+
     def _is_dashed(sg):
         return any(_pt_seg_dist(sg.a, a, b) < 0.5 and _pt_seg_dist(sg.b, a, b) < 0.5 for a, b in dashed_strokes)
     title = page_title(texts)
@@ -990,7 +999,7 @@ def extract_page(page, pno: int) -> dict:
             return False
         if any(_dist(p, c) <= 10.0 for c in passthru) or any(_rect_dist(p, o) <= 4.5 for o in pass_rects):
             return False
-        if _inside_any(p, [b["rect"] for b in boxes], pad=1.5) and 47 < p[0] < 545:
+        if _inside_any(p, [b["rect"] for b in boxes], pad=1.5) and 47 < p[0] < 545 and not _at_cut(p):
             return False          # lead disappearing into a component body (a body cut by the page edge continues)
         for sj, s2 in enumerate(segs):
             if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP:
@@ -1268,6 +1277,9 @@ def extract_page(page, pno: int) -> dict:
         # a dashed line running to the border is a shielded cable or drain carried across the page
         if not real_border and all(_is_dashed(segs[si]) for si in sids):
             real_border = {"dashed"}
+        # so is a device's internal line reaching the wavy line where its body is cut by the page break
+        if not real_border and any(_at_cut(q) for si in sids for q in (segs[si].a, segs[si].b)):
+            real_border = {"cut"}
         extra_terms = set()
         for si in sids:
             for e, p in enumerate((segs[si].a, segs[si].b)):
@@ -1275,7 +1287,7 @@ def extract_page(page, pno: int) -> dict:
                     continue
                 # harness wires leave the page past the edge margins; thin J/B busbar leads run right to the
                 # page border (a relay's supply lead continuing from the facing page)
-                if ((p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2) or (real_border and (p[0] <= 47 or p[0] >= 545)):
+                if ((p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2) or (real_border and (p[0] <= 47 or p[0] >= 545 or _at_cut(p))):
                     side = "L" if p[0] < 300 else "R"
                     terminals.append(Terminal(f"p{pno}:{side}{round(p[1])}", "offpage", p,
                                               extra={"side": side, "y": round(p[1], 1),

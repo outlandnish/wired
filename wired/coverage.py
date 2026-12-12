@@ -89,7 +89,12 @@ def graph_gaps(graph_path):
     return {
         "pins_without_wire": sorted(k for k, n in N.items() if n["kind"] == "pin" and not deg[k]
                                     and not k.startswith("DIODE:")),
-        "dangling_page_edges": sorted(k for k, n in N.items() if n["kind"] == "offpage" and deg[k] <= 1),
+        # a page edge whose other half was never found
+        "dangling_page_edges": sorted(k for k, n in N.items() if n["kind"] == "offpage" and deg[k] <= 1
+                                      and len({a[0] for a in n.get("at", [])}) < 2),
+        # both halves found, but on one page the line reaches nothing modelled (an ECU's internal block)
+        "one_sided_page_edges": sorted(k for k, n in N.items() if n["kind"] == "offpage" and deg[k] <= 1
+                                       and len({a[0] for a in n.get("at", [])}) >= 2),
         "unresolved_refs": sorted(k for k, n in N.items() if n["kind"] == "ref" and not n.get("reaches")),
     }
 
