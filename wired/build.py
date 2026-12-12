@@ -635,14 +635,24 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             joined = " ".join(names)                # one name printed over two lines
             if lookup(joined) or fuzzy(joined):
                 names = [joined]
-                n["dest"] = names
+            else:
+                # several names over several lines: split into the longest runs that name a part
+                out, i = [], 0
+                while i < len(names):
+                    j = next((j for j in range(len(names), i, -1) if lookup(" ".join(names[i:j]))), i + 1)
+                    out.append(" ".join(names[i:j])); i = j
+                names = out
+            n["dest"] = names
         for name in names:
             hit = lookup(name) or fuzzy(name)
             hit = [c for c in hit if "/" not in c]
             if len(hit) > 6:
-                hit = []                            # generic ("Junction Connector"): keep the name only
+                n["generic"] = hit                  # generic ("Junction Connector"): resolved below, by bracket
+                hit = []
             targets += [c for c in hit if c not in targets]
         n["targets"] = targets
+        tset = set(targets)
+        is_target = lambda c: bool(c) and (c in tset or bool(set(c.split("/")) & tset))   # "A73/D5/D6" is D5
         # does the wire's source already reach the target on another page? (walk through non-device nodes)
         seen, q, reached = {nid}, [nid], []
         while q:
@@ -652,7 +662,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                     continue
                 seen.add(nx)
                 m = nodes.get(nx, {})
-                if m.get("kind") == "pin" and m.get("connector") in targets:
+                if m.get("kind") == "pin" and is_target(m.get("connector")):
                     reached.append(nx)
                 if m.get("kind") in ("splice", "offpage") or (m.get("kind") == "pin" and m.get("ctype") in ("jb", "joint", "junction")):
                     q.append(nx)
@@ -669,7 +679,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             for e in edges:
                 if e["kind"] == "wire" and e["color"]:
                     for x in (e["a"], e["b"]):
-                        if nodes.get(x, {}).get("connector") in targets:
+                        if is_target(nodes.get(x, {}).get("connector")):
                             pin_cols[x].add(e["color"])
             cands = sorted(p for p, cs in pin_cols.items() if cs & cols)
             if len(cands) == 1:
@@ -681,6 +691,52 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             edges.append({"a": nid, "b": n["link"], "color": "", "kind": "ref", "page": pn0, "path": []})
         stats_ref[("resolved to a pin" + (" (by colour)" if n.get("match") else "")) if n["reaches"]
                   else "named component" if targets else "named only"] += 1
+    # arrows to a generic name ("Junction Connector") sharing one bracket point at one connector: the only
+    # one of that name with a pin in every arrow's colour. Each arrow links when its colour's pins on that
+    # connector are already a single net (a junction connector buses its pins in groups)
+    def net_of(x):
+        seen, q = {x}, [x]
+        while q:
+            for y in adj0[q.pop()]:
+                if y not in seen:
+                    seen.add(y); q.append(y)
+        return seen
+    colour_of = lambda nid: {e["color"] for e in edges if nid in (e["a"], e["b"]) and e["color"]}
+    gen = [nid for nid, n in nodes.items() if n["kind"] == "ref" and n.get("generic") and not n.get("reaches")]
+    groups = []
+    for nid in gen:
+        n = nodes[nid]; pg, x, y = n["at"][0]
+        for gr in groups:
+            m = nodes[gr[0]]; pg2, x2, y2 = m["at"][0]
+            if pg2 == pg and m["dest"] == n["dest"] and abs(y2 - y) < 6 and abs(x2 - x) < 70:
+                gr.append(nid); break
+        else:
+            groups.append([nid])
+    pin_cols = defaultdict(set)
+    for e in edges:
+        if e["kind"] == "wire" and e["color"]:
+            for x in (e["a"], e["b"]):
+                pin_cols[x].add(e["color"])
+    for gr in groups:
+        if len(gr) < 2:
+            continue                                    # a lone arrow: its colour alone is too weak
+        cand = set(nodes[gr[0]]["generic"])
+        need = [colour_of(nid) for nid in gr]
+        if not all(need):
+            continue
+        fits = [c for c in sorted(cand) if all(any(nodes.get(p, {}).get("connector") == c and pin_cols[p] & cs
+                                                   for p in pin_cols) for cs in need)]
+        if len(fits) != 1:
+            continue
+        for nid, cs in zip(gr, need):
+            pins = sorted(p for p in pin_cols if nodes.get(p, {}).get("connector") == fits[0] and pin_cols[p] & cs)
+            net = net_of(pins[0])
+            if all(p in net for p in pins):
+                n = nodes[nid]
+                n["targets"], n["reaches"], n["link"], n["match"] = [fits[0]], [pins[0]], pins[0], "bracket"
+                edges.append({"a": nid, "b": pins[0], "color": "", "kind": "ref", "page": n["at"][0][0], "path": []})
+                stats_ref["resolved to a pin (by bracket)"] += 1
+                stats_ref["named only"] -= 1
     if stats_ref:
         log("arrow references: " + ", ".join(f"{v} {k}" for k, v in stats_ref.items()))
 

@@ -413,3 +413,22 @@ def test_body_cut_continuations():
     # leads ending at a "{" brace outside any body are not body cuts
     w, r = links(56)
     assert not ({"p56:L152", "p56:L305", "p56:L373"} & {t["id"] for t in r["terminals"]})
+
+
+def test_arrow_labels():
+    # a bracket label printed over several lines is read whole, in reading order
+    w, r = links(364)
+    assert {tuple(t["extra"]["dest"]) for t in r["terminals"] if t["kind"] == "ref"} == {("Junction", "Connector")}
+    w, r = links(329)
+    dest = [t["extra"]["dest"] for t in r["terminals"] if t["kind"] == "ref" and t["xy"][1] > 570]
+    assert ["Front Seat Inner", "Belt Assembly LH", "Front Seat Inner", "Belt Assembly RH"] in dest
+
+
+def test_arrow_references(tmp_path):
+    import json
+    from wired.build import build
+    build(PDF, str(tmp_path), log=lambda *a: None)
+    g = json.load(open(tmp_path / "graph.json"))
+    # DLC3's CANH/CANL arrows share a bracket to "Junction Connector": the one with both colours, D43
+    links_ = {n["id"]: n.get("link") for n in g["nodes"].values() if n["kind"] == "ref"}
+    assert links_["p141:REF244,225"].startswith("D43-") and links_["p141:REF278,225"].startswith("D43-")

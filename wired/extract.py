@@ -1312,6 +1312,20 @@ def extract_page(page, pno: int) -> dict:
                         names[0] += " " + l["text"]
                     else:
                         names.append(l["text"])
+        else:
+            # a bracket label printed over two lines ("Junction" / "Connector"): the lines in reading order
+            # (for text running along d, the next line sits to the right of d rotated a quarter turn)
+            d = first["dir"]
+            pool = [l for t2, _, l in best[1:] if t2 == 1 and l["dir"] == d]
+            lines, grew = [first], True
+            while grew:                                  # each line touching the next
+                grew = False
+                for l in pool:
+                    if l not in lines and any(_bbox_gap(l["bbox"], m["bbox"]) < 4 for m in lines):
+                        lines.append(l); grew = True
+            if len(lines) > 1:
+                order = lambda l: l["c"][0] * -d[1] + l["c"][1] * d[0]
+                names = [l["text"] for l in sorted(lines, key=order)]
         return names
 
     wires: list[Wire] = []
