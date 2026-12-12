@@ -637,6 +637,21 @@ def extract_page(page, pno: int) -> dict:
         return box_lab.get(blue.index(r))
 
     # every free (non-code, non-pin, non-colour) label goes to its nearest box
+    # a block of a device's internal diagram: a box inside another body with nothing drawn in it but its name
+    # (CPU, I/F, Torque Sensor). Switch-position frames and lamp sections enclose contacts and bulbs: not blocks
+    _strokes = [st for st in geometry(page).strokes if st.color is not None]
+
+    def empty_block(r):
+        if not any(q != r and q[0] <= r[0] + 3 and q[1] <= r[1] + 0.5 and q[2] >= r[2] - 3 and q[3] >= r[3] - 0.5
+                   and (q[2] - q[0]) * (q[3] - q[1]) > (r[2] - r[0]) * (r[3] - r[1]) for q in blue):
+            return False
+        for st in _strokes:
+            mx, my = (st.a[0] + st.b[0]) / 2, (st.a[1] + st.b[1]) / 2
+            if r[0] + 2 < mx < r[2] - 2 and r[1] + 2 < my < r[3] - 2:
+                return False
+        return True
+    blocks = {bi for bi, r in enumerate(blue) if empty_block(r)}
+
     name_owner = {}
     for j, t in enumerate(small):
         if t.bold or j in used_name:         # rotated names count too ("FAN NO. 1 Relay")
@@ -646,7 +661,7 @@ def extract_page(page, pno: int) -> dict:
                 or RE_JB.match(t.text) or boxed_code or t.text.startswith("(") \
                 or "\u2217" in t.text or re.fullmatch(r"[\d\s]*(A/T|M/T)?\)", t.text.strip()):
             continue          # option-tag fragments "(", "*", "2 A/T)" are not part of a name
-        best, bd = None, 9.0
+        best, bd = None, (9.0, 0)
         for bi, r in enumerate(blue):
             inside = r[0] <= t.c[0] <= r[2] and r[1] <= t.c[1] <= r[3]
             hov = min(t.bbox[2], r[2]) - max(t.bbox[0], r[0])
@@ -654,8 +669,10 @@ def extract_page(page, pno: int) -> dict:
             gap = 0 if inside else _bbox_gap(r, t.bbox)
             if not inside and hov <= 0 and vov <= 0:
                 continue
-            if gap < bd:
-                best, bd = bi, gap
+            # text inside nested bodies names the innermost (a "Torque Sensor" block inside the steering column)
+            key = (gap, (r[2] - r[0]) * (r[3] - r[1]) if inside and bi in blocks else 1e12)
+            if key < bd:
+                best, bd = bi, key
         if best is not None:
             name_owner.setdefault(best, []).append(t)
 
@@ -693,6 +710,36 @@ def extract_page(page, pno: int) -> dict:
         else:
             cid, nm = classify_named(box_name(r))
             boxes.append({"rect": r, "connector": cid or None, "name": nm})
+    # a named block drawn inside a device (the steering column's Torque Sensor, a meter's CPU) is a part of
+    # that device: named after it, so same-named blocks of different devices stay apart
+    unl = 0
+    for b in boxes:
+        conn = b["connector"] or ""
+        r = b["rect"]
+        if blue.index(r) not in blocks:
+            continue
+        if not conn:                                  # a block with no name: one of its own on this page
+            unl += 1
+            b["name"] = f"Unlabelled block p{pno}-{unl}"
+        elif not conn.startswith("PART:"):
+            continue
+        area = lambda q: (q[2] - q[0]) * (q[3] - q[1])
+        parents = [q for q in boxes if q is not b and q["rect"][0] <= r[0] + 3 and q["rect"][1] <= r[1] + 0.5
+                   and q["rect"][2] >= r[2] - 3 and q["rect"][3] >= r[3] - 0.5 and area(q["rect"]) > area(r)]
+        if parents:
+            par = min(parents, key=lambda q: (q["rect"][2] - q["rect"][0]) * (q["rect"][3] - q["rect"][1]))
+            pname = par.get("name") or (par["connector"] or "").replace("PART:", "")
+            if pname:
+                b["name"] = f"{b['name']} in {pname}"
+                b["connector"] = f"PART:{b['name']}"
+                b["block"] = True
+    seen_blk = Counter()
+    for b in sorted((b for b in boxes if b.get("block")), key=lambda b: (b["rect"][1], b["rect"][0])):
+        seen_blk[b["connector"]] += 1
+        b["nth"] = f".{seen_blk[b['connector']]}"
+    for b in boxes:
+        if b.get("block") and seen_blk[b["connector"]] == 1:
+            b["nth"] = ""                             # the only one of its name here
     # two fuses of one name but different ratings on one page (50A HEATER, 10A HEATER): keep them apart
     by_fuse = {}
     for b in boxes:
@@ -837,6 +884,8 @@ def extract_page(page, pno: int) -> dict:
             pts.sort(key=lambda q: q[1] if side in "LR" else q[0])
             for k, p_ in enumerate(pts, 1):
                 pin = f"*{side}{k}"            # unnumbered lead, named by where it leaves the body
+                if b.get("block"):             # an internal block's leads differ page to page, and a name can
+                    pin = f"*p{pno}{b.get('nth', '')}{side}{k}"      # repeat on a page (three "I/F" blocks)
                 terminals.append(Terminal(f"{conn}-{pin}", "pin", p_, conn, pin,
                                           {"ctype": "part", "radius": 4.5, "name": b.get("name", ""),
                                            "label": (p_[0] - 1, p_[1] - 1, p_[0] + 1, p_[1] + 1),

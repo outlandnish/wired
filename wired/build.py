@@ -600,8 +600,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         return re.sub(r"[^a-z0-9]+", " ", t.lower().replace("\u2013", "-")).strip()
     by_name = defaultdict(set)
     for cid, c in comps.items():
-        if c.get("name"):
-            by_name[norm(c["name"])].add(cid)
+        if c.get("name") and not re.search(r"^(Unlabelled block|.+ in .+)", cid):   # a device's inner block or
+            by_name[norm(c["name"])].add(cid)                                   # element isn't a destination
         if cid.startswith(("RELAY:", "FUSE:")):
             by_name[norm(cid.split(":", 1)[1] + (" relay" if cid.startswith("RELAY:") else " fuse"))].add(cid)
 
@@ -796,7 +796,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     # an internal contact pin (*c1...) no lead reached: drop it, and any switch that needs it
     deg = Counter(x for e in edges for x in (e["a"], e["b"]))
     for cid, c in comps.items():
-        dead = {p for p in c.get("pins", []) if "-*c" in p and not deg[p]}
+        # likewise an internal block's lead to something not modelled (the meter CPU's leads to its gauges)
+        dead = {p for p in c.get("pins", []) if ("-*c" in p or re.search(r"-\*p\d+[LRTB]\d+$", p)) and not deg[p]}
         if not dead:
             continue
         c["pins"] = [p for p in c["pins"] if p not in dead]
@@ -819,6 +820,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                     b.get("coil_drivers", {}).pop(x, None)
             if not kept and b.get("kind") in ("switch", "selector", "relay"):
                 del c["behavior"]          # a relay or switch with no usable contact models nothing
+    for cid in [cid for cid, c in comps.items() if re.search(r" in .", cid) and not c.get("pins")]:
+        del comps[cid]                               # a block left with no wired lead
     while True:          # repeat: dropping one resistor can strand its neighbour in a ladder
         deg = Counter(x for e in edges for x in (e["a"], e["b"]))
         bad = [k for k in comps if k.startswith("RES:") and not all(deg[p] for p in comps[k]["pins"])]
@@ -920,6 +923,8 @@ def find_buses(comps, nodes, edges):
             odd = {m for m in members if kind in ("CAN", "LIN") and nodes[m].get("func")
                    and not re.match(rx, nodes[m]["func"])}
             members -= odd
+            # a device's inner block or element (resistor, diode) is not a node on the bus
+            members = {m for m in members if not re.search(r"-\*p\d", m) and not m.startswith(("DIODE:", "RES:"))}
             devs = sorted({comps.get(nodes[m]["connector"], {}).get("name") or nodes[m]["connector"] for m in members})
             if len(devs) < 2:
                 continue

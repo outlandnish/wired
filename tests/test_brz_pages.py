@@ -432,3 +432,17 @@ def test_arrow_references(tmp_path):
     # DLC3's CANH/CANL arrows share a bracket to "Junction Connector": the one with both colours, D43
     links_ = {n["id"]: n.get("link") for n in g["nodes"].values() if n["kind"] == "ref"}
     assert links_["p141:REF244,225"].startswith("D43-") and links_["p141:REF278,225"].startswith("D43-")
+
+
+def test_internal_blocks():
+    # leads from a device's pins to named blocks drawn inside it (steering column: torque sensor, resolver)
+    w, r = links(240)
+    ts = "PART:Torque Sensor in Steering Column Assembly"
+    for pin in ("z2-8", "z2-9", "z2-10", "z2-11"):
+        assert any(pin in k and any(x.startswith(ts + "-") for x in k) for k in w), pin
+    # three same-named blocks on one page keep separate leads (meter I/F on p329)
+    w, r = links(329)
+    ifs = {t["id"] for t in r["terminals"] if t["connector"] == "PART:I/F in Combination Meter Assembly"}
+    def owner(pin):
+        return {x for k in w for x in k if pin in k and x in ifs}
+    assert owner("D7-37") and owner("D7-38") and not owner("D7-37") & owner("D7-38")
