@@ -438,6 +438,23 @@ function trigger(o) {
   setOvr(key, OVR[key] ? null : "auto");     // the ECU switches the coil whichever way completes it
 }
 
+/* wires at this pin that the vehicle options hide, and which options would show them */
+function hiddenRow(nid) {
+  const hid = (adj[nid] || []).filter(([, ei]) => !edgeOK(ei)).map(([, ei]) => G.edges[ei]);
+  if (!hid.length) return "";
+  const need = new Map();
+  for (const e of hid) for (const [f, v] of e.cond || []) if (f in OPT && OPT[f] !== v) need.set(f, v);
+  const word = (f, v) => f === "Automatic transmission (A/T)" ? (v ? "A/T" : "M/T") : (v ? "with " : "without ") + f;
+  return `<div>hidden</div><div>${hid.length} wire${hid.length > 1 ? "s" : ""} for ${[...need].map(([f, v]) => esc(word(f, v))).join(", ")}
+    · <span class="link" data-unhide="${esc(JSON.stringify([...need.keys()]))}">show</span></div>`;
+}
+document.addEventListener("click", ev => {
+  const t = ev.target.closest && ev.target.closest("[data-unhide]"); if (!t) return;
+  for (const f of JSON.parse(t.dataset.unhide)) delete OPT[f];
+  try { localStorage.setItem("wired-opts", JSON.stringify(OPT)); } catch (e) {}
+  updateOptsBtn(); if (typeof renderOpts === "function" && $("#optsPanel")) renderOpts(); refreshAll();
+});
+
 function edgeOK(ei) {
   const c = G.edges[ei].cond; if (!c) return true;
   for (const [f, v] of c) if (f in OPT && OPT[f] !== v) return false;
@@ -622,7 +639,8 @@ function selectPin(nid, stay) {
     ${shieldRow(r.edges)}
     ${c && ["part", "junction"].includes(c.type) ? `<div>drive</div><div>${segCtl("drive:" + nid, [["", "—"], ["high", "high"], ["low", "low"]].concat(ecuOutputs().some(o => o.driver === nid) ? [["auto", "auto"]] : []), OVR["drive:" + nid])}</div>` : ""}
     ${SIMRES ? `<div>state</div><div>${SIMRES.live.has(nid) ? '<span class="lv">● live</span>' : SIMRES.gnd.has(nid) ? '<span class="gd">⏚ ground</span>' : '<span class="sub">no power</span>'}</div>` : ""}
-    <div>on pages</div><div>${pgs.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ") || "—"}</div></div></div>
+    <div>on pages</div><div>${pgs.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ") || "—"}</div>
+    ${hiddenRow(nid)}</div></div>
     ${faceHTML(c, nid)}
     <div class="h">Connects to (${r.ends.length})</div><table>`;
   for (const e of r.ends.sort()) {
