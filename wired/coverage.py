@@ -1,0 +1,92 @@
+"""Coverage: does the graph account for everything drawn?
+
+Per circuit page:
+  - harness strokes (thick wire segments) that ended up in no wire
+  - pin labels with no wire on that page
+  - loose ends
+Whole graph:
+  - device pins with no wire anywhere, page-edge stubs that never joined, unresolved arrow references
+
+    wired coverage manual.pdf [--graph out/graph.json] [-p 52,53] [-n 20]
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections import Counter, defaultdict
+
+import pymupdf as fitz
+
+from .extract import extract_page, read_geometry
+
+
+def _pt_seg(p, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    L = dx * dx + dy * dy
+    t = 0 if L == 0 else max(0, min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
+def page_coverage(page, pno, power_page=False):
+    segs = read_geometry(page)[0]
+    r = extract_page(page, pno)
+    paths = [seg for w in r["wires"] for seg in w["path"]]
+    out = {"page": pno, "uncovered": [], "lonely_pins": [], "loose": []}
+    for s in segs:
+        if s.width < 2 or math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) < 4:
+            continue
+        mid = ((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2)
+        if not any(_pt_seg(mid, (p[0], p[1]), (p[2], p[3])) <= 1.5 for p in paths):
+            out["uncovered"].append([round(v, 1) for v in (*s.a, *s.b)])
+    wired = Counter()
+    for w in r["wires"]:
+        wired[w["a"]] += 1
+        wired[w["b"]] += 1
+    for t in r["terminals"]:
+        if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith("DIODE:"):
+            if power_page and t["connector"].startswith(("FUSE:", "RELAY:")):
+                continue      # Power Source pages: fuse / relay outputs end in a short lead on purpose
+            out["lonely_pins"].append(t["id"])
+        if t["kind"] == "end":
+            out["loose"].append(t["id"])
+    return out
+
+
+def graph_gaps(graph_path):
+    g = json.load(open(graph_path))
+    N, E = g["nodes"], g["edges"]
+    deg = Counter()
+    for e in E:
+        deg[e["a"]] += 1
+        deg[e["b"]] += 1
+    return {
+        "pins_without_wire": sorted(k for k, n in N.items() if n["kind"] == "pin" and not deg[k]
+                                    and not k.startswith("DIODE:")),
+        "dangling_page_edges": sorted(k for k, n in N.items() if n["kind"] == "offpage" and deg[k] <= 1),
+        "unresolved_refs": sorted(k for k, n in N.items() if n["kind"] == "ref" and not n.get("reaches")),
+    }
+
+
+def coverage(pdf, graph_path=None, pages=None, limit=20, log=print):
+    from .build import systems_by_page
+    doc = fitz.open(pdf)
+    sysmap, end = systems_by_page(doc)
+    pages = pages or [p for p in range(50, end) if len(doc[p - 1].get_text()) >= 60
+                      and ": Parts Location" not in doc[p - 1].get_text()]
+    rows = [page_coverage(doc[p - 1], p, "power source" in sysmap.get(p, "").lower()) for p in pages]
+    tot = {k: sum(len(r[k]) for r in rows) for k in ("uncovered", "lonely_pins", "loose")}
+    log(f"## pages: {len(rows)}; harness strokes in no wire: {tot['uncovered']}; "
+        f"pin labels with no wire on their page: {tot['lonely_pins']}; loose ends: {tot['loose']}")
+    worst = sorted(rows, key=lambda r: -(len(r["uncovered"]) + len(r["lonely_pins"]) + len(r["loose"])))
+    for r in worst[:limit]:
+        n = len(r["uncovered"]) + len(r["lonely_pins"]) + len(r["loose"])
+        if not n:
+            break
+        log(f"  p{r['page']}: {len(r['uncovered'])} strokes, pins {r['lonely_pins'][:8]}"
+            f"{' …' if len(r['lonely_pins']) > 8 else ''}{', loose ' + str(r['loose']) if r['loose'] else ''}")
+    gaps = graph_gaps(graph_path) if graph_path else {}
+    for k, v in gaps.items():
+        log(f"## {k.replace('_', ' ')}: {len(v)}")
+        if v:
+            log("   " + ", ".join(v[:limit]) + (" …" if len(v) > limit else ""))
+    return {"pages": rows, "totals": tot, "graph": gaps}

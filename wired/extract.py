@@ -8,6 +8,7 @@ Everything keeps its page coordinates so the viewer can highlight the source.
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import dataclass, field, asdict
 
@@ -287,7 +288,18 @@ def read_geometry(page):
     # diodes / LEDs: a small closed triangle (hatched) with the cathode bar at its tip. Leads run straight
     # through them; cut the leads at the symbol so the diode becomes a one-way two-pin part.
     global diodes
-    diodes = _find_diodes(page)
+    diodes = []
+    for d in ([] if os.environ.get("WIRED_NO_DIODES") else _find_diodes(page)):   # env: compare builds without
+        # only a diode drawn in line with a lead: after cutting, lead ends must sit at both its anode and its
+        # cathode, or the cut would leave a loose end (LED symbols with leads bent round them stay uncut)
+        ends = []
+        for s in segs:
+            for a, b in _clip_out(s.a, s.b, d["box"]):
+                if (a, b) != (s.a, s.b):
+                    ends += [a, b]
+        near = lambda q: any(math.hypot(e[0] - q[0], e[1] - q[1]) <= 3.0 for e in ends)
+        if near(d["anode"]) and near(d["cathode"]):
+            diodes.append(d)
     if diodes:
         cut = []
         for s in segs:
@@ -303,6 +315,32 @@ def read_geometry(page):
 
 
 diodes = []
+
+
+def _find_ovals(page):
+    """Small ovals drawn as quarter-arc curves (straight sides elsewhere); one path can hold many of them.
+    Arcs of one path within a few points of each other are one oval."""
+    out = []
+    for dr in page.get_drawings():
+        arcs = []
+        for it in dr["items"]:
+            if it[0] != "c":
+                continue
+            xs = [p.x for p in it[1:]]; ys = [p.y for p in it[1:]]
+            if max(xs) - min(xs) <= 9 and max(ys) - min(ys) <= 9:
+                arcs.append((min(xs), min(ys), max(xs), max(ys)))
+        groups = []
+        for r in arcs:
+            for gr in groups:
+                if r[0] <= gr[2] + 5 and r[2] >= gr[0] - 5 and r[1] <= gr[3] + 3 and r[3] >= gr[1] - 3:
+                    gr[:] = [min(gr[0], r[0]), min(gr[1], r[1]), max(gr[2], r[2]), max(gr[3], r[3]), gr[4] + 1]
+                    break
+            else:
+                groups.append([*r, 1])
+        for x0, y0, x1, y1, n in groups:
+            if n >= 3 and 6 <= x1 - x0 <= 20 and 5 <= y1 - y0 <= 12:
+                out.append((x0, y0, x1, y1))
+    return out
 
 
 def _find_diodes(page):
@@ -683,6 +721,8 @@ def extract_page(page, pno: int) -> dict:
 
     terminals: list[Terminal] = []
     passthru = []      # code-only markers (relay-block ovals etc): wires join through them
+    pass_rects = []    # ovals the wire runs through: leads ending at their outline join
+    ovals = _find_ovals(page)
     warnings = []
 
     def resolve_letter(letter, near):
@@ -715,6 +755,10 @@ def extract_page(page, pno: int) -> dict:
                                       {"ctype": kind, "radius": 7.5, "label": u.bbox}))
             continue
         anchor = t.c
+        oval = next((o for o in ovals if o[0] <= anchor[0] <= o[2] and o[1] <= anchor[1] <= o[3]), None)
+        if oval:
+            pass_rects.append(oval)       # relay-block number in an oval (① = Engine Room R/B): wire passes on
+            continue
         box = min(boxes, key=lambda b: _rect_dist(anchor, b["rect"]), default=None)
         if box is not None and _rect_dist(anchor, box["rect"]) <= 10:
             conn = box["connector"]
@@ -726,6 +770,15 @@ def extract_page(page, pno: int) -> dict:
                                        "label": t.bbox, "box": box["rect"]}))
         else:
             passthru.append(anchor)
+    # a bare number in an oval (relay-block marker ①, or a pin number the label pass didn't take) that no
+    # terminal uses: the wire passes through it
+    used_lbl = {tuple(round(v, 1) for v in t.extra.get("label", ())) for t in terminals}
+    for u in small:
+        if RE_PIN.match(u.text) and tuple(round(v, 1) for v in u.bbox) not in used_lbl:
+            for o in ovals:
+                if o[0] - 1 <= u.c[0] <= o[2] + 1 and o[1] - 1 <= u.c[1] <= o[3] + 1:
+                    pass_rects.append(o)
+                    break
     # J/B codes standing alone in an oval (no pin number) are pass-throughs too
     for j, u in enumerate(small):
         if j not in consumed and not u.bold and u.dir == (1, 0) and RE_JB.match(u.text):
@@ -835,8 +888,9 @@ def extract_page(page, pno: int) -> dict:
                 join(si, sj)
                 corner_pts.add((si, p)); corner_pts.add((sj, q))
     # pass-through markers join the segments ending at them
-    for c in passthru:
-        near = [si for si, s in enumerate(segs) if min(_dist(c, s.a), _dist(c, s.b)) <= 10.0]
+    near_sets = [[si for si, s in enumerate(segs) if min(_dist(c, s.a), _dist(c, s.b)) <= 10.0] for c in passthru]
+    near_sets += [[si for si, s in enumerate(segs) if min(_rect_dist(s.a, o), _rect_dist(s.b, o)) <= 4.5] for o in pass_rects]
+    for near in near_sets:
         for a in near:
             for b2 in near:
                 if a < b2:
@@ -890,7 +944,7 @@ def extract_page(page, pno: int) -> dict:
     def is_free_end(si, p):
         if (si, p) in corner_pts:
             return False
-        if any(_dist(p, c) <= 10.0 for c in passthru):
+        if any(_dist(p, c) <= 10.0 for c in passthru) or any(_rect_dist(p, o) <= 4.5 for o in pass_rects):
             return False
         if _inside_any(p, [b["rect"] for b in boxes], pad=1.5) and 47 < p[0] < 545:
             return False          # lead disappearing into a component body (a body cut by the page edge continues)

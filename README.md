@@ -222,6 +222,10 @@ Pages checked against the drawings: 53, 54, 66, 75, 94, 99–101, 105, 106, 109,
   resistors, potentiometers and other internal symbols aren't yet, so a device's internal circuit otherwise
   doesn't conduct.
 
+`wired coverage manual.pdf` checks that everything drawn is in the graph: harness strokes that ended up in no
+wire, pin labels with no wire on their page, loose ends, then graph-wide pins with no wire, page-edge stubs that
+never joined and unresolved arrows. It lists the worst pages first; start there.
+
 `wired audit out/graph.json` cross-checks every page: the same pin should carry the same wire color on every page
 it's drawn on (unless the pages are mutually exclusive variants), harness joints should have two sides, and so on.
 When something looks wrong, run `wired debug manual.pdf <page>` and compare the overlay with the page.

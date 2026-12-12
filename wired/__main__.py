@@ -6,6 +6,7 @@
   wired query  out/graph.json A49-2         print the net reached from one pin
   wired debug  manual.pdf 302 [png]         render a page with the extraction overlaid
   wired audit  out/graph.json               cross-page consistency checks (pin colour conflicts, joints, ...)
+  wired coverage manual.pdf [--graph G]     is everything drawn in the graph? (strokes, pins, loose ends)
 """
 import argparse
 import json
@@ -25,6 +26,8 @@ def main(argv=None):
     s.add_argument("--no-browser", action="store_true")
     q = sub.add_parser("query"); q.add_argument("graph"); q.add_argument("id")
     au = sub.add_parser("audit"); au.add_argument("graph"); au.add_argument("-n", type=int, default=12)
+    cv = sub.add_parser("coverage"); cv.add_argument("pdf"); cv.add_argument("--graph", default="out/graph.json")
+    cv.add_argument("-p", "--pages", default=""); cv.add_argument("-n", type=int, default=20)
     d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")
     a = ap.parse_args(argv)
 
@@ -44,6 +47,10 @@ def main(argv=None):
     elif a.cmd == "audit":
         from .audit import audit
         audit(a.graph, a.n)
+    elif a.cmd == "coverage":
+        from .coverage import coverage
+        pages = [int(x) for x in a.pages.split(",") if x] or None
+        coverage(a.pdf, a.graph, pages, a.n)
     elif a.cmd == "debug":
         import pymupdf as fitz
         from .debug import render_overlay
