@@ -205,7 +205,7 @@ def read_texts(page) -> list[Text]:
 
 
 from .symbols import (_find_ovals, _find_diodes, _clip_out, _find_dots, _find_octagons,  # noqa: E402
-                      find_resistors)
+                      find_resistors, classify_diode, classify_resistor)
 _geo_cache = {}
 
 
@@ -722,19 +722,24 @@ def extract_page(page, pno: int) -> dict:
             continue
         host = next((b for b in boxes if _inside_any(rz["c"], [b["rect"]], pad=0)), None)
         conn = f"RES:p{pno}-{k + 1}"
-        nm = "Resistor" + (f" in {host['name'] or host['connector']}" if host and (host.get("name") or host.get("connector")) else "")
+        sub = classify_resistor(page, rz)
+        nm = {"resistor": "Resistor", "variable": "Variable resistor", "thermistor": "Thermistor",
+              "tapped": "Tapped resistor"}[sub] + \
+            (f" in {host['name'] or host['connector']}" if host and (host.get("name") or host.get("connector")) else "")
         for pin, pt in zip(("1", "2"), sorted(rz["ends"])):
             terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
-                                      {"ctype": "part", "radius": 2.5, "name": nm, "resistor": True,
+                                      {"ctype": "part", "radius": 2.5, "name": nm, "resistor": True, "sub": sub,
                                        "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
     # diodes: a two-pin part per symbol, A (anode) -> K (cathode)
     for k, dd in enumerate(diodes):
         host = next((b for b in boxes if _inside_any(dd["c"], [b["rect"]], pad=0)), None)
         conn = f"DIODE:p{pno}-{k + 1}"
-        nm = "Diode" + (f" in {host['name'] or host['connector']}" if host and (host.get("name") or host.get("connector")) else "")
+        sub = classify_diode(page, dd)
+        nm = {"diode": "Diode", "led": "LED", "photodiode": "Photodiode", "zener": "Zener diode"}[sub] + \
+            (f" in {host['name'] or host['connector']}" if host and (host.get("name") or host.get("connector")) else "")
         for pin, pt in (("A", dd["anode"]), ("K", dd["cathode"])):
             terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
-                                      {"ctype": "part", "radius": 2.5, "name": nm, "diode": True,
+                                      {"ctype": "part", "radius": 2.5, "name": nm, "diode": True, "sub": sub,
                                        "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
 
     # ------------------------------------------------ conductor graph

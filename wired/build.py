@@ -505,17 +505,20 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     n_d = 0
     dnames = {t["connector"]: t["extra"].get("name", "") for r in pages.values() for t in r["terminals"]
               if t["connector"].startswith(("DIODE:", "RES:"))}
+    dsub = {t["connector"]: t["extra"].get("sub") for r in pages.values() for t in r["terminals"]
+            if t["connector"].startswith(("DIODE:", "RES:"))}
     n_r = 0
     for cid, c in comps.items():
         if cid.startswith("RES:"):     # resistors conduct both ways (no values in the EWD)
-            c["behavior"] = {"kind": "resistor", "switches": []}
+            c["behavior"] = {"kind": "resistor", "sub": dsub.get(cid) or "resistor", "switches": []}
             c["name"] = clean_name(dnames.get(cid) or "Resistor")
             n_r += 1
     log(f"resistors: {n_r}")
     for cid, c in comps.items():
         if cid.startswith("DIODE:"):
             c["name"] = clean_name(dnames.get(cid) or "Diode")
-            c["behavior"] = {"kind": "diode", "anode": "A", "cathode": "K", "switches": []}
+            c["behavior"] = {"kind": "diode", "sub": dsub.get(cid) or "diode", "anode": "A", "cathode": "K",
+                             "switches": []}
             c["name"] = c.get("name") or "Diode"
             n_d += 1
     log(f"diodes: {n_d}")

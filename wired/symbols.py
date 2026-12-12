@@ -251,3 +251,57 @@ def find_resistors(page, segs=None):
         out.append({"box": (min(xs), min(ys), max(xs), max(ys)), "ends": once,
                     "c": ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)})
     return out
+
+
+def _near_strokes(page, box, reach):
+    """strokes within `reach` of a symbol's box but not inside it"""
+    x0, y0, x1, y1 = box
+    inside = lambda p: x0 - 0.7 <= p[0] <= x1 + 0.7 and y0 - 0.7 <= p[1] <= y1 + 0.7
+    near = lambda p: x0 - reach <= p[0] <= x1 + reach and y0 - reach <= p[1] <= y1 + reach
+    return [s for s in geometry(page).strokes if s.kind in ("l", "c") and (near(s.a) or near(s.b))
+            and not (inside(s.a) and inside(s.b))]
+
+
+def classify_diode(page, d):
+    """diode / LED (arrows pointing away) / photodiode (arrows pointing in) / zener (bent cathode bar).
+    An arrow's head may be a small filled triangle or a small outlined (hatched) one."""
+    c = d["c"]
+    near = _near_strokes(page, d["box"], 14)
+    arrows = [s for s in near if s.kind == "l" and 6 <= _dist(s.a, s.b) <= 12 and min(_dist(s.a, c), _dist(s.b, c)) > 4]
+    filled = [((sh.bbox[0] + sh.bbox[2]) / 2, (sh.bbox[1] + sh.bbox[3]) / 2) for sh in geometry(page).shapes
+              if sh.fill is not None and max(sh.size) < 5 and len(sh.pts) <= 4]
+    shorts = [s for s in near if s.kind == "l" and 2.0 <= _dist(s.a, s.b) <= 4.5]
+
+    def is_head(p):
+        return any(_dist(p, f) < 3 for f in filled) or \
+            sum(1 for s in shorts if min(_dist(s.a, p), _dist(s.b, p)) < 0.6) >= 2
+    out_n = in_n = 0
+    for s in arrows:
+        far, close = (s.a, s.b) if _dist(s.a, c) > _dist(s.b, c) else (s.b, s.a)
+        if is_head(far):
+            out_n += 1
+        elif is_head(close):
+            in_n += 1
+    if out_n >= 2 or in_n >= 2:
+        return "led" if out_n >= in_n else "photodiode"
+    k = d["cathode"]
+    tail = [s for s in _near_strokes(page, d["box"], 4) if s.kind == "l" and 1.5 <= _dist(s.a, s.b) <= 4.5
+            and min(_dist(s.a, k), _dist(s.b, k)) < 6]
+    return "zener" if tail else "diode"
+
+
+def classify_resistor(page, r):
+    """resistor / variable (a diagonal through it) / thermistor (in a rounded box) / tapped (leads part-way)"""
+    x0, y0, x1, y1 = r["box"]
+    near = _near_strokes(page, r["box"], 9)
+    if sum(1 for s in near if s.kind == "c") >= 3:
+        return "thermistor"
+    for s in near:
+        if s.kind == "l" and _dist(s.a, s.b) > 12 and abs(s.a[0] - s.b[0]) > 3 and abs(s.a[1] - s.b[1]) > 3:
+            return "variable"
+    ends = r["ends"]
+    for s in near:
+        for p in (s.a, s.b):
+            if x0 + 2 < p[0] < x1 - 2 and y0 - 1.5 <= p[1] <= y1 + 1.5 and min(_dist(p, e) for e in ends) > 3:
+                return "tapped"
+    return "resistor"

@@ -330,3 +330,19 @@ def test_glossary_symbols():
     assert hits[19]["octagon"] == {"wires spliced"} and not hits[18]["octagon"]
     assert "wires spliced" in hits[19]["dot"]
     assert not {"fuse", "fusible link (medium)"} & hits[18]["dot"]     # fuse contact rings aren't junction dots
+
+
+def test_symbol_variants():
+    import sys, os
+    sys.path.insert(0, os.path.dirname(__file__))
+    from glossary_fixture import label_at
+    from wired import symbols as S
+    doc = pymupdf.open(PDF)
+    d18, d19 = doc[17], doc[18]
+    assert {label_at(18, x["c"]): S.classify_diode(d18, x) for x in S._find_diodes(d18)} == {
+        "diode": "diode", "zener diode": "zener", "photodiode": "photodiode", "led": "led"}
+    assert {label_at(19, x["c"]): S.classify_resistor(d19, x) for x in S.find_resistors(d19)} == {
+        "resistor": "resistor", "resistor tapped": "tapped", "resistor variable": "variable", "thermistor": "thermistor"}
+    # meter indicators on the circuit pages are LEDs (arrowheads drawn as small outlined triangles there)
+    led = [x for x in S._find_diodes(doc[326]) if S.classify_diode(doc[326], x) == "led"]
+    assert len(led) >= 5
