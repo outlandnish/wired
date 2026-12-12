@@ -376,3 +376,30 @@ def test_internal_switch_contacts(tmp_path):
     for e in g["edges"]:
         adj.setdefault(e["a"], set()).add(e["b"]); adj.setdefault(e["b"], set()).add(e["a"])
     assert not ({"D30-2", "G11-2", "H30-2"} & (adj.get("D30-1", set()) | adj.get("G11-1", set()) | adj.get("H30-1", set())))
+
+
+def test_page_edges():
+    # the red A/T starter lead and the Y-P M/T one leave p86 side by side: each stub keeps its own colour
+    w, r = links(86)
+    col = {(x["a"], x["b"]): x["color"] for x in w.values()}
+    stub = {b if b.startswith("p86:R") else a: c for (a, b), c in col.items() if "p86:R5" in a + b}
+    assert stub["p86:R568"] == "R" and stub["p86:R543"] == "Y-P"
+    assert any(c == "R" and "RELAY:ST-2" in (a, b) for (a, b), c in col.items())
+    # a branch joining the side of a pin-to-pin stroke: each label goes to the end nearest it along the wire
+    w, r = links(110)
+    col = {frozenset((x["a"], x["b"])): x["color"] for x in w.values()}
+    hub = next(iter(k for k in col if "A54-2" in k)) - {"A54-2"}
+    (hub,) = hub
+    assert col[frozenset((hub, "A54-2"))] == "G-B" and col[frozenset((hub, "p110:R203"))] == "W-R"
+    # dashed shield drains crossing a page continue to the next one
+    w, r = links(111)
+    assert frozenset(("p111:L93", "p111:R93")) in w and frozenset(("p111:L110", "p111:R110")) in w
+    # a B-W wire turning its corner with only its black edges still reaches its ground
+    w, r = links(94)
+    hub = next(a if b == "p94:R687" else b for a, b in ((x["a"], x["b"]) for x in w.values()) if "p94:R687" in (a, b))
+    assert frozenset((hub, "GND:C1")) in w and frozenset((hub, "p94:R713")) in w
+    # the meter's CPU / LED driver blocks cut by the page break are outlines, not wires
+    w, r = links(246)
+    assert not any(t["id"] in ("p246:R407", "p246:R432") for t in r["terminals"])
+    w, r = links(328)
+    assert not any(t["id"] in ("p328:L373", "p328:R373") for t in r["terminals"])

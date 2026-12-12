@@ -11,6 +11,7 @@ import math
 from collections import Counter
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field, asdict
 
 import pymupdf as fitz
@@ -84,6 +85,19 @@ class Wire:
 
 
 # ---------------------------------------------------------------- helpers
+# base stroke colour of each wire colour code, as the manual draws it (stripes are thinner strokes on top)
+STROKE_RGB = {"B": (0.14, 0.12, 0.13), "BE": (0.74, 0.66, 0.58), "BR": (0.66, 0.33, 0.2), "G": (0.0, 0.65, 0.32),
+              "GR": (0.58, 0.59, 0.6), "L": (0.0, 0.68, 0.94), "LG": (0.51, 0.79, 0.61), "O": (0.97, 0.58, 0.11),
+              "P": (0.95, 0.53, 0.72), "R": (0.93, 0.11, 0.14), "SB": (0.55, 0.85, 0.97), "V": (0.44, 0.17, 0.57),
+              "Y": (1.0, 0.87, 0.0), "W": (1.0, 1.0, 1.0)}
+
+
+def stroke_code(rgb):
+    """Colour code of a stroke colour, or None when it's none of the wire colours."""
+    code, d = min(((k, sum((a - b) ** 2 for a, b in zip(v, rgb))) for k, v in STROKE_RGB.items()), key=lambda x: x[1])
+    return code if d < 0.02 else None
+
+
 def _dist(p, q):
     return math.hypot(p[0] - q[0], p[1] - q[1])
 
@@ -246,7 +260,9 @@ def read_geometry(page):
             continue
         a, b, w, col = st.a, st.b, st.width, st.color
         if 0.2 <= w < 0.5 and max(col) < 0.35 and not st.dashed:
-            hair.append((a, b))
+            hair.append((a, b, 0))
+        elif 1.3 <= w < 1.6 and max(col) < 0.35 and not st.dashed:
+            hair.append((a, b, 1))            # a black wire's two edge strokes around its white stripe
         if w < WIRE_MIN_WIDTH:
             continue
         L = _dist(a, b)
@@ -268,11 +284,14 @@ def read_geometry(page):
             segs.append(Seg(a, b, tuple(round(c, 2) for c in col), w))
     # plain white wires sometimes turn a corner with only their two thin outline strokes drawn:
     # a pair of parallel hairlines ~5pt apart is a wire; use its centreline
-    hl = [(a, b) for a, b in hair if _dist(a, b) >= 3]
-    for i, (a1, b1) in enumerate(hl):
+    # (a B-W wire likewise turns its corner with only its two black edges, ~3pt apart)
+    hl = [h for h in hair if _dist(h[0], h[1]) >= 3]
+    for i, (a1, b1, k1) in enumerate(hl):
         L1 = _dist(a1, b1)
         ux, uy = (b1[0] - a1[0]) / L1, (b1[1] - a1[1]) / L1
-        for a2, b2 in hl[i + 1:]:
+        for a2, b2, k2 in hl[i + 1:]:
+            if k1 != k2:
+                continue
             L2 = _dist(a2, b2)
             vx, vy = (b2[0] - a2[0]) / L2, (b2[1] - a2[1]) / L2
             if abs(ux * vy - uy * vx) > 0.03:
@@ -280,7 +299,7 @@ def read_geometry(page):
             if ux * vx + uy * vy < 0:
                 a2, b2 = b2, a2                             # same orientation
             perp = abs((a2[0] - a1[0]) * uy - (a2[1] - a1[1]) * ux)
-            if not 3.5 <= perp <= 6.5:
+            if not ((3.5 <= perp <= 6.5) if k1 == 0 else (2.5 <= perp <= 4.0)):
                 continue
             t = lambda q: (q[0] - a1[0]) * ux + (q[1] - a1[1]) * uy
             lo, hi = max(0, min(t(a2), t(b2))), min(L1, max(t(a2), t(b2)))
@@ -288,11 +307,42 @@ def read_geometry(page):
                 continue
             pa = ((a1[0] + a2[0]) / 2, (a1[1] + a2[1]) / 2)
             pb = ((b1[0] + b2[0]) / 2, (b1[1] + b2[1]) / 2)
-            segs.append(Seg(pa, pb, (1.0, 1.0, 1.0), 2.0))
+            segs.append(Seg(pa, pb, (1.0, 1.0, 1.0) if k1 == 0 else (0.14, 0.12, 0.13), 2.0))
     octagons = _find_octagons(short, page)
     segs = [s for s in segs if not any(_seg_in_rect(s, o) for o in octagons)]
     outlined = [r for r in outlined if not any(abs(r[0] - b[0]) < 1.5 and abs(r[1] - b[1]) < 1.5
                                                and abs(r[2] - b[2]) < 1.5 for b in blue)]
+    # a block of an ECU's internal diagram (CPU, I/F) cut by the page break is drawn as three lines, a box
+    # open toward the cut: two parallel lines of the same extent, closed at one end. It is an outline, not wiring
+    hs = [s for s in segs if s.width < 2 and abs(s.a[1] - s.b[1]) < 0.3 and _dist(s.a, s.b) > 30]
+    vs = [s for s in segs if s.width < 2 and abs(s.a[0] - s.b[0]) < 0.3]
+    cut_lines = set()
+    page_texts = read_texts(page)
+    for i, h1 in enumerate(hs):
+        x0, x1 = sorted((h1.a[0], h1.b[0])); y1 = h1.a[1]
+        for h2 in hs[i + 1:]:
+            u0, u1 = sorted((h2.a[0], h2.b[0])); y2 = h2.a[1]
+            if not (6 < abs(y2 - y1) < 80 and abs(u0 - x0) < 3 and abs(u1 - x1) < 3):
+                continue
+            ya, yb = sorted((y1, y2))
+            # strictly inside a device body: a body's own outline drawn over its fill lies on the fill's edge
+            if not any(b[1] < ya - 3 and b[3] > yb + 3 and b[0] < x0 + 1 and b[2] > x1 - 1 for b in blue):
+                continue
+            close = lambda x: next((v for v in vs if abs(v.a[0] - x) < 1.5 and min(v.a[1], v.b[1]) <= ya + 1.5
+                                    and max(v.a[1], v.b[1]) >= yb - 1.5), None)
+            cl, cr = close(x0), close(x1)
+            if cl is not None and cr is not None:
+                continue                                  # a closed box
+            if cl is None and cr is None:
+                # open at both ends: a block spanning the whole page, recognised by its name inside it
+                if not (x0 < 60 and x1 > 535 and any(x0 < t.c[0] < x1 and ya < t.c[1] < yb and len(t.text) >= 3
+                                                     and not is_color_label(t.text) for t in page_texts)):
+                    continue
+            elif not (x0 < 60 if cl is None else x1 > 535):
+                continue                                  # the open end must face the page break
+            cut_lines |= {id(h1), id(h2)} | {id(c) for c in (cl, cr) if c is not None}
+            outlined.append((x0, ya, x1, yb))
+    segs = [s for s in segs if id(s) not in cut_lines]
     bodies = blue + outlined
     segs = [s for s in segs if not (s.width < 2 and any(_on_box_edge(s, r) for r in bodies))]
     # thick strokes entirely inside a component body are symbol art (bulbs, motors), not harness
@@ -446,6 +496,9 @@ def page_title(texts):
 def extract_page(page, pno: int) -> dict:
     texts = read_texts(page)
     segs, blue, gray, octagons, dots = read_geometry(page)
+    dashed_strokes = [(st.a, st.b) for st in geometry(page).strokes if st.dashed and st.kind == "l"]
+    def _is_dashed(sg):
+        return any(_pt_seg_dist(sg.a, a, b) < 0.5 and _pt_seg_dist(sg.b, a, b) < 0.5 for a, b in dashed_strokes)
     title = page_title(texts)
     small = [t for t in texts if t.size < 9]
 
@@ -955,15 +1008,18 @@ def extract_page(page, pno: int) -> dict:
                  and not _inside_any(l["c"], body_rects, pad=-1.0)]   # labels of a device's internal leads
     seg_labels: dict[int, list] = {}
     for l in wire_lbls:
-        best, bd = None, 9.0
-        for si, sg in enumerate(segs):
-            if sg.width < 2:
-                continue
-            d = _pt_seg_dist(l["c"], sg.a, sg.b)
-            if d < bd:
-                best, bd = si, d
-        if best is not None:
-            seg_labels.setdefault(best, []).append(l)
+        ds = [(_pt_seg_dist(l["c"], sg.a, sg.b), si) for si, sg in enumerate(segs) if sg.width >= 2]
+        ds = [x for x in ds if x[0] < 9.0]
+        if ds:
+            # a wire drawn as a white casing plus its coloured stroke gives two segments the same distance
+            # from the label, and either can end up on the stub: label both
+            bd, b0 = min(ds)
+            A, B = segs[b0].a, segs[b0].b
+            L = max(_dist(A, B), 1e-6)
+            off = lambda p: abs((B[0] - A[0]) * (A[1] - p[1]) - (A[0] - p[0]) * (B[1] - A[1])) / L
+            for d, si in ds:
+                if si == b0 or (d <= bd + 0.4 and off(segs[si].a) < 1.0 and off(segs[si].b) < 1.0):
+                    seg_labels.setdefault(si, []).append(l)
     term_segs: dict[int, set] = {}
     for si, ts in seg_terms.items():
         for ti in ts:
@@ -1032,6 +1088,99 @@ def extract_page(page, pno: int) -> dict:
                     others |= pth
             out[t] = inter - others
         return out
+
+    def label_owners(sids, tids):
+        """Colour of each terminal's branch: every colour label belongs to the terminal nearest to it along
+        the drawn wire, measured from where the label sits (one stroke can run pin to pin with a branch
+        joining its side, so whole segments can't be shared out)."""
+        import heapq
+        sset = sorted(set(sids))
+        labs = [(si, l) for si in sset for l in seg_labels.get(si, ()) if l["color"]]
+        if not labs:
+            return {}
+        P, on = [], {si: [] for si in sset}             # points; (param along seg, point id) per segment
+        E = defaultdict(list)
+
+        def proj(q, si):
+            a, b = segs[si].a, segs[si].b
+            L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 or 1e-9
+            u = max(0.0, min(1.0, ((q[0] - a[0]) * (b[0] - a[0]) + (q[1] - a[1]) * (b[1] - a[1])) / L2))
+            return u, (a[0] + u * (b[0] - a[0]), a[1] + u * (b[1] - a[1]))
+
+        def point(si, q):
+            u, xy = proj(q, si)
+            P.append(xy); on[si].append((u, len(P) - 1))
+            return len(P) - 1
+
+        def link(i, j, w):
+            E[i].append((j, w)); E[j].append((i, w))
+
+        for si in sset:
+            point(si, segs[si].a); point(si, segs[si].b)
+        for si in sset:                                  # where strokes touch: endpoint to its foot on the other
+            for sj in nbrs[si]:
+                if sj <= si or sj not in on:
+                    continue
+                best = min(((_pt_seg_dist(q, segs[y].a, segs[y].b), x, q, y)
+                            for x, y in ((si, sj), (sj, si)) for q in (segs[x].a, segs[x].b)), key=lambda z: z[0])
+                d0, x, q, y = best
+                link(point(x, q), point(y, q), d0)
+        for x in sset:                                   # overlapping strokes (casing + colour) share points
+            for y in sset:
+                if x != y:
+                    for q in (segs[x].a, segs[x].b):
+                        if _pt_seg_dist(q, segs[y].a, segs[y].b) < 1.0:
+                            link(point(x, q), point(y, q), 0.0)
+        tnode = {}
+        for t in tids:
+            tnode[t] = len(P); P.append(terminals[t].xy)
+            for si in term_segs.get(t, set()):
+                if si in on:
+                    link(tnode[t], point(si, terminals[t].xy), 0.0)
+        lnode = []
+        for si, l in labs:
+            lnode.append(point(si, l["c"]))
+        for si in sset:                                  # consecutive points along each segment
+            L = _dist(segs[si].a, segs[si].b)
+            pts = sorted(on[si])
+            for (u0, p0), (u1, p1) in zip(pts, pts[1:]):
+                link(p0, p1, (u1 - u0) * L)
+        best = {}
+        for t in tids:
+            dist, pq = {}, [(0.0, tnode[t])]
+            while pq:
+                d0, n = heapq.heappop(pq)
+                if n in dist:
+                    continue
+                dist[n] = d0
+                for m, w in E[n]:
+                    if m not in dist:
+                        heapq.heappush(pq, (d0 + w, m))
+            for li, n in enumerate(lnode):
+                if n in dist:
+                    best.setdefault(li, []).append((dist[n], t))
+        out = {}
+        for li, ds in best.items():
+            d0, t = min(ds)
+            if t not in out or d0 < out[t][0]:
+                out[t] = (d0, labs[li][1]["color"])
+        return {t: c for t, (d0, c) in out.items()}
+
+    def by_stroke(t, sids):
+        """A terminal with no colour label of its own: the group's label whose base colour is the colour of
+        the stroke the terminal sits on (a white casing is drawn under every wire, so white only counts when
+        nothing else is there)."""
+        cols = {l["color"] for si in sids for l in seg_labels.get(si, ()) if l["color"]}
+        sset = set(sids)
+        near = term_segs.get(t, set()) & sset
+        for _ in range(2):                      # a pin's thin lead: step on to the harness stroke it meets
+            if any(segs[si].width > 2.05 for si in near):
+                break
+            near = near | {sj for si in near for sj in nbrs[si] if sj in sset}
+        codes = [stroke_code(segs[si].color) for si in near if segs[si].width > 2.05]
+        base = next((c for c in codes if c and c != "W"), "W" if "W" in codes else None)
+        hits = sorted(c for c in cols if c.split("-")[0] == base)
+        return hits[0] if len(set(hits)) == 1 else None
 
     def label_of(seglist, dist=None):
         col, tags, best = "", [], 1e18
@@ -1116,6 +1265,9 @@ def extract_page(page, pno: int) -> dict:
         thick = max(segs[si].width for si in sids)
         # resistor pins inside a device don't make its internal busbar a page continuation on their own
         real_border = {k for k in real if not terminals[k].extra.get("resistor")}
+        # a dashed line running to the border is a shielded cable or drain carried across the page
+        if not real_border and all(_is_dashed(segs[si]) for si in sids):
+            real_border = {"dashed"}
         extra_terms = set()
         for si in sids:
             for e, p in enumerate((segs[si].a, segs[si].b)):
@@ -1191,6 +1343,7 @@ def extract_page(page, pno: int) -> dict:
                                       extra={"implicit": True}))
             owner, dist = branch_owner(sids, tl)
             private = private_branches(sids, tl)
+            lab_owner = label_owners(sids, tl)
             done = set()
             for k in tl:
                 tid = terminals[k].id
@@ -1198,7 +1351,7 @@ def extract_page(page, pno: int) -> dict:
                     continue
                 done.add(tid)
                 mine = [si for si in sids if owner.get(si) is not None and terminals[owner[si]].id == tid]
-                bcol, _ = label_of(mine, dist)
+                bcol = lab_owner.get(k) or by_stroke(k, sids) or label_of(mine, dist)[0]
                 _, btags = label_of(private.get(k, ()))
                 bpath = [[round(v, 1) for v in (*segs[si].a, *segs[si].b)] for si in mine] or path
                 wires.append(Wire(hub, tid, bcol or col, kind, bpath, btags or []))
@@ -1261,6 +1414,8 @@ def extract_page(page, pno: int) -> dict:
                     d0 = _rect_dist(q, t.extra["label"])
                 elif t.kind in ("ground", "splice"):
                     d0 = _dist(q, t.xy) - (6 if t.kind == "splice" else 0)
+                elif t.kind == "offpage":
+                    d0 = _dist(q, t.xy)                  # drain carried on to the next page
                 else:
                     continue
                 if d0 < bd:
