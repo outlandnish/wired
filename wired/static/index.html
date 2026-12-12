@@ -111,6 +111,14 @@
   #optsPanel .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
   #optsPanel select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
   .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
+  .face { padding: 6px 14px 10px; }
+  .face svg { max-width: 100%; }
+  .face rect { fill: var(--panel); stroke: var(--muted); stroke-width: .8; }
+  .face .used rect { fill: var(--accent-soft); cursor: pointer; }
+  .face .used:hover rect { stroke: var(--sel); stroke-width: 1.4; }
+  .face .hit rect { fill: var(--accent); stroke: var(--accent); }
+  .face .hit text { fill: #fff; font-weight: 700; }
+  .face text { font: 9px var(--mono); fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   svg .endring { fill: none; stroke: var(--accent); stroke-width: 1.6; }
   svg .selring { fill: rgba(28,126,214,.18); stroke: var(--sel); stroke-width: 1.8; }
   #insp { padding: 0 0 20px; }
@@ -138,7 +146,7 @@
 <body>
 <header>
   <h1>wired<span>·</span></h1>
-  <input id="q" placeholder="Search: A49, ECM, HORN, fuse, 1D-1, GND A7 …" autocomplete="off">
+  <input id="q" placeholder="Search parts, pins, fuses…" autocomplete="off">
   <div id="opts"><button id="optsBtn">Vehicle options</button><div id="optsPanel"></div></div>
   <div id="stats"></div>
 </header>
@@ -158,7 +166,7 @@
     <div id="scroll"><div id="page"><img id="img" alt=""><svg id="ov"></svg></div></div>
     <div id="schem"></div>
   </section>
-  <aside id="right"><div id="insp"><div class="empty">Click a pin on the diagram, or search for a component, fuse, relay, connector or ground.</div></div></aside>
+  <aside id="right"><div id="insp"><div class="empty">Click a pin or search.</div></div></aside>
 </main>
 <script>
 const WIRE = { B:"#111", W:"#f4f4f4", R:"#e03131", G:"#2f9e44", L:"#1c7ed6", Y:"#fcc419", BR:"#8b4513",
@@ -203,11 +211,11 @@ function throughPins(cid, entry) {
     if ((b.coil || []).includes(ep)) b.coil.filter(p => p !== ep).forEach(p => out.push({ pin: full(p), note: "coil", active: true }));
     for (const sw of b.switches) {
       if (sw.common === ep) {
-        sw.no.forEach(p => out.push({ pin: full(p), note: "when energised", active: en !== false }));
-        sw.nc.forEach(p => out.push({ pin: full(p), note: "when not energised", active: en !== true }));
+        sw.no.forEach(p => out.push({ pin: full(p), note: "energised", active: en !== false }));
+        sw.nc.forEach(p => out.push({ pin: full(p), note: "at rest", active: en !== true }));
       }
-      if (sw.no.includes(ep)) out.push({ pin: full(sw.common), note: "when energised", active: en !== false });
-      if (sw.nc.includes(ep)) out.push({ pin: full(sw.common), note: "when not energised", active: en !== true });
+      if (sw.no.includes(ep)) out.push({ pin: full(sw.common), note: "energised", active: en !== false });
+      if (sw.nc.includes(ep)) out.push({ pin: full(sw.common), note: "at rest", active: en !== true });
     }
   } else if (b.positions) {
     const want = STATE ? KEYPOS[STATE] : null;
@@ -235,15 +243,15 @@ function edgeOK(ei) {
 }
 function renderOpts() {
   const feats = G.features || {};
-  let h = `<div class="h">Ignition / power state</div><div class="row"><span>Key position or push-start state</span>
-    <select id="stateSel"><option value="">any (show all)</option>${["OFF", "ACC", "ON", "START"].map(x =>
+  let h = `<div class="row"><span>Power state</span>
+    <select id="stateSel"><option value="">any</option>${["OFF", "ACC", "ON", "START"].map(x =>
       `<option value="${x}" ${STATE === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
-    <div class="h">Hide wires that don't apply to your car</div>`;
+    <div class="h">Options</div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
     const [y, n] = f === "Automatic transmission (A/T)" ? ["A/T", "M/T"] : ["with", "without"];
     h += `<div class="row"><span>${esc(f)}</span><select data-f="${esc(f)}">
-      <option value="any" ${cur === "any" ? "selected" : ""}>either</option>
+      <option value="any" ${cur === "any" ? "selected" : ""}>any</option>
       <option value="yes" ${cur === "yes" ? "selected" : ""}>${y}</option>
       <option value="no" ${cur === "no" ? "selected" : ""}>${n}</option></select></div>`;
   }
@@ -296,7 +304,7 @@ function shieldRow(es) {
     .filter(d => !/^p\d+:/.test(d) || true);
   const named = drains.filter(d => G.nodes[d] && G.nodes[d].kind === "pin");
   const spl = drains.length - named.length;
-  return `<div>shielded</div><div>yes, drain → ${named.map(d => `<span class="link" data-pin="${esc(d)}">${esc(d)}</span>`).join(", ")}${
+  return `<div>shield</div><div>drain → ${named.map(d => `<span class="link" data-pin="${esc(d)}">${esc(d)}</span>`).join(", ")}${
     spl ? `${named.length ? " and " : ""}${spl} ground splice${spl > 1 ? "s" : ""}` : ""}${drains.length ? "" : "not drawn"}</div>`;
 }
 const colorsOf = es => [...new Set([...es].map(i => G.edges[i].color).filter(Boolean))].sort();
@@ -362,12 +370,13 @@ function selectPin(nid, stay) {
     <div>component</div><div>${c ? `<span class="link" data-comp="${esc(c.id)}">${esc(c.id)}</span>` : "—"}</div>
     ${shieldRow(r.edges)}
     <div>on pages</div><div>${pgs.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ") || "—"}</div></div></div>
+    ${faceHTML(c, nid)}
     <div class="h">Connects to (${r.ends.length})</div><table>`;
   for (const e of r.ends.sort()) {
     const ec = comp(e), en = G.nodes[e] || {};
     if (en.kind === "ref") {
       const tgt = (en.reaches && en.reaches.length) ? en.reaches : (en.targets || []);
-      h += `<tr><td class="code">→</td><td>${esc(en.dest.join(" / "))} <span class="sub">(drawn elsewhere)</span><br>${tgt.map(t =>
+      h += `<tr><td class="code">→</td><td>${esc(en.dest.join(" / "))}<br>${tgt.map(t =>
         `<span class="link" data-${G.nodes[t] ? "pin" : "comp"}="${esc(t)}">${esc(t)}</span>`).join(" · ")}</td></tr>`;
       continue;
     }
@@ -404,13 +413,14 @@ function selectComp(id) {
     ${c.see_page && c.see_page.length ? `<div>locator</div><div>see p. ${c.see_page.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>` : ""}
     <div>on pages</div><div>${c.pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>
     ${behaviourHTML(c)}
+    ${faceHTML(c, null)}
     <svg id="graph"></svg>
     <div class="h">Pins (${c.pins.length})</div><table>`;
   for (const [p, r] of rows) {
     const tgt = r.ends.map(e => `${esc(e)} <span class="sub">${esc(compName(e))}</span>`).slice(0, 4).join("<br>")
       + (r.ends.length > 4 ? `<br><span class="sub">+${r.ends.length - 4} more</span>` : "");
     h += `<tr class="click" data-pin="${esc(p)}"><td class="code">${esc(p.slice(p.lastIndexOf("-") + 1))}</td>
-      <td>${colorsOf(r.edges).map(chip).join(" ")}</td><td>${tgt || '<span class="sub">no wire found</span>'}</td></tr>`;
+      <td>${colorsOf(r.edges).map(chip).join(" ")}</td><td>${tgt || '<span class="sub">—</span>'}</td></tr>`;
   }
   h += "</table>";
   $("#insp").innerHTML = h;
@@ -435,10 +445,10 @@ function behaviourHTML(c) {
     h += `Coil ${b.coil.map(P).join(" – ")}`;
     const dr = Object.entries(b.coil_drivers || {}).map(([p, ds]) => ds.length ? `pin ${esc(p)} ← ${ds.slice(0, 3).map(d =>
       `<span class="link" data-pin="${esc(d)}">${esc(d)}${(G.nodes[d] || {}).func ? " " + esc(G.nodes[d].func) : ""}</span>`).join(", ")}${ds.length > 3 ? " …" : ""}` : "").filter(Boolean);
-    if (dr.length) h += `<br><span class="sub">driven by</span> ${dr.join("; ")}`;
+    if (dr.length) h += `<br><span class="sub">driver</span> ${dr.join("; ")}`;
     for (const sw of b.switches) {
-      if (sw.no.length) h += `<br>${P(sw.common)} → ${sw.no.map(P).join(", ")} <span class="sub">closes when energised</span>`;
-      if (sw.nc.length) h += `<br>${P(sw.common)} → ${sw.nc.map(P).join(", ")} <span class="sub">closed at rest, opens when energised</span>`;
+      if (sw.no.length) h += `<br>${P(sw.common)} → ${sw.no.map(P).join(", ")} <span class="sub">NO</span>`;
+      if (sw.nc.length) h += `<br>${P(sw.common)} → ${sw.nc.map(P).join(", ")} <span class="sub">NC</span>`;
     }
     const en = energised(c.id);
     if (en !== null) h += `<br><b>${en ? "Energised" : "Not energised"}</b> in ${esc(STATE)}`;
@@ -446,11 +456,25 @@ function behaviourHTML(c) {
     h += `<table><tr><td class="sub">position</td><td class="sub">closed</td></tr>`;
     for (const pos of b.positions)
       h += `<tr${STATE && KEYPOS[STATE] === pos.name ? ' style="background:var(--accent-soft)"' : ""}><td class="code">${esc(pos.name)}</td><td>${pos.closed.length ? pos.closed.map(([a, z]) => `${P(a)} → ${P(z)}`).join("<br>") : '<span class="sub">open</span>'}</td></tr>`;
-    h += `</table><div class="sub" style="margin-top:4px">${esc(b.positions_source || "")}</div>`;
+    h += `</table><div class="sub" style="margin-top:4px" title="${esc(b.positions_source || "")}">inferred from terminal names</div>`;
   } else {
     for (const sw of b.switches) h += `${P(sw.common)} ⇄ ${[...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])].map(P).join(", ")}<br>`;
   }
   return h + "</div>";
+}
+function faceHTML(c, hl) {
+  const f = c && c.face; if (!f || !Object.keys(f.pins).length) return "";
+  const K = 1.25, B = 13, pad = 2;
+  const W = f.size[0] * K + B + pad * 2, H = f.size[1] * K + B + pad * 2;
+  let g = "";
+  for (const [pin, [x, y]] of Object.entries(f.pins)) {
+    const id = `${c.id}-${pin}`, used = !!G.nodes[id];
+    g += `<g class="${id === hl ? "hit" : used ? "used" : ""}" ${used ? `data-pin="${esc(id)}"` : ""}>
+      <rect x="${pad + x * K}" y="${pad + y * K}" width="${B}" height="${B}" rx="1.5"/>
+      <text x="${pad + x * K + B / 2}" y="${pad + y * K + B / 2}">${esc(pin)}</text></g>`;
+  }
+  return `<div class="h">Connector face${f.color ? ` · ${esc(f.color)}` : ""} <span class="sub">p${f.page}</span></div>
+    <div class="face"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg></div>`;
 }
 const TYPE_COLOR = { part:"#1c7ed6", fuse:"#f08c00", relay:"#ae3ec9", jb:"#868e96", joint:"#868e96", junction:"#20c997", ground:"#495057" };
 function drawGraph(c, nbr) {
@@ -521,7 +545,7 @@ function setMode(m, fromHistory) {
     const root = selComp || schemRoot;
     if (fromHistory) return;
     if (root) renderSchematic(root, selComp ? (G.nodes[sel.id] && !G.components[sel.id] ? sel.id : null) : schemPin);
-    else $("#schem").innerHTML = '<div class="empty">Pick a component or pin to build its schematic.</div>';
+    else $("#schem").innerHTML = '<div class="empty">Select a component or pin.</div>';
   } else drawOverlay();
 }
 $("#mPage").onclick = () => setMode("page");
@@ -640,7 +664,7 @@ function boxSVG(node, role) {
     const tgt = (rn.reaches && rn.reaches.length ? rn.reaches : rn.targets || [])[0];
     return `<g class="sn ${tgt ? "dev" : "conn"}" data-node="${esc(tgt || "")}">
       <rect x="${node.x}" y="${node.y}" width="${BW}" height="${BH}" rx="5" style="stroke-dasharray:2 2"/>
-      <text x="${node.x + 8}" y="${node.y + 15}" class="pinid">→ ${esc(tgt || "drawn elsewhere")}</text>
+      <text x="${node.x + 8}" y="${node.y + 15}" class="pinid">→ ${esc(tgt || "elsewhere")}</text>
       <text x="${node.x + 8}" y="${node.y + 28}" class="nm">${esc(rn.dest.join(" / ").slice(0, 30))}</text></g>`;
   }
   if (rn.kind === "shield") return "";
@@ -732,7 +756,7 @@ function renderSchematic(compId, focusPin, opts = {}) {
     const h = layout(t, 0, y);
     maxDepth = Math.max(maxDepth, depthOf(t, 0));
     drawTree(t, t.id === focusPin && pins.length > 1 ? "root focus" : "root", out);
-    if (!t.kids.size) out.boxes.push(`<text class="wl" x="${BW + 12}" y="${t.y + BH / 2 + 3}">no wire found</text>`);
+    if (!t.kids.size) out.boxes.push(`<text class="wl" x="${BW + 12}" y="${t.y + BH / 2 + 3}">—</text>`);
     y += h + 14;
     seps.push(`<line class="rowsep" x1="0" x2="${(maxDepth + 1) * COLW}" y1="${y - 8}" y2="${y - 8}"/>`);
   }
@@ -745,12 +769,12 @@ function renderSchematic(compId, focusPin, opts = {}) {
       : `<span class="crumb" data-nav="${i}">${esc(crumbLabel(e))}</span>`)
     .slice(Math.max(0, nav.i - 6), nav.i + 4).join('<span class="sep">›</span>');
   const nOpts = Object.keys(OPT).length;
-  const others = c.device && c.device.length > 1 ? ` · also ${c.device.filter(d => d !== c.id).join(", ")}` : "";
+  const others = c.device && c.device.length > 1 ? ` · + ${c.device.filter(d => d !== c.id).join(", ")}` : "";
   $("#schem").innerHTML = `<div id="crumbs"><button class="nav" id="navBack" ${nav.i <= 0 ? "disabled" : ""}>← Back</button>
     <button class="nav" id="navFwd" ${nav.i >= nav.stack.length - 1 ? "disabled" : ""}>→</button> ${crumbs}</div>
     <h3>${esc(c.id)} <span style="font-family:inherit;font-weight:400">${esc(c.name)}</span></h3>
-    <div class="lead">${pins.length === 1 ? `pin ${esc(focusPin)} · ` : `${pins.length} pins${focusPin ? ` (arrived at ${esc(focusPin)})` : ""} · `}traced across ${tracedPages.size} page${tracedPages.size === 1 ? "" : "s"}${esc(others)}${nOpts ? ` · filtered to your ${nOpts} vehicle option${nOpts > 1 ? "s" : ""}` : ""}.
-    Dashed boxes are in-line connectors, dashed grey lines go <i>through</i> a device to its other pins. Click a device to re-centre on it, or a page number to see the drawing.</div>
+    <div class="lead">${pins.length} pin${pins.length === 1 ? "" : "s"} · ${tracedPages.size} page${tracedPages.size === 1 ? "" : "s"}${esc(others)}${
+      nOpts ? ` · ${nOpts} option${nOpts > 1 ? "s" : ""} set` : ""}${STATE ? ` · ${esc(STATE)}` : ""}</div>
     <svg width="${W}" height="${y}" viewBox="0 0 ${W} ${y}">${seps.join("")}${out.wires.join("")}${out.boxes.join("")}</svg>`;
   $("#navBack").onclick = () => navGo(nav.i - 1);
   $("#navFwd").onclick = () => navGo(nav.i + 1);

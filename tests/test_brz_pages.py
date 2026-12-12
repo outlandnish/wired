@@ -159,3 +159,13 @@ def test_ignition_switch_selector_54():
     funcs = {t["id"]: t["extra"].get("func") for t in r["terminals"] if t["kind"] == "pin"}
     assert funcs["D55-2"] == "AM1" and funcs["D55-6"] == "IG2" and funcs["D55-8"] == "ST2"
     assert "AM1-2" not in funcs                    # terminal name inside a body is not a harness joint
+
+
+def test_connector_list_faces():
+    from wired.connectors import parse_connector_list
+    cl = parse_connector_list(pymupdf.open(PDF))
+    assert len(cl) > 250
+    assert set(cl["A5"]["pins"]) == {str(i) for i in range(1, 39)}     # far-right cavities 13/38 kept
+    assert set(cl["A7"]["pins"]) == {"1", "2", "3", "4"} and cl["A7"]["color"] == "Gray"
+    assert set(cl["D55"]["pins"]) == {str(i) for i in range(1, 9)}
+    assert set(cl["A35"]["pins"]) == {str(i) for i in range(1, 36)}

@@ -109,6 +109,14 @@ In the inspector, a component's **Behaviour** panel shows the coil, contacts, dr
 through the contacts closed in that state, and labels each internal path ("when energised", "ON/START").
 `wired query out/graph.json D55` prints the position table.
 
+## Connector faces
+
+Section K (Connector List) is parsed into each connector's cavity layout and housing colour (`wired/connectors.py`).
+The inspector draws the face with wired cavities tinted and the selected pin highlighted; click a cavity to jump
+to that pin. The build also checks every drawn pin against its face: 1,563 match, and 11 don't. Those 11 are places
+where the circuit pages and section K themselves disagree (`D1` Option Connector, `a1`/`a2` Stereo Jack Adapter),
+so they're listed by `wired audit` to check on the car.
+
 ## Cross-references and shields
 
 - **Arrow references.** A wire that ends in an arrowhead pointing at a name ("FAN NO. 2 Relay", "Speed Sensors")

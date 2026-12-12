@@ -334,6 +334,23 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         c["pins"] = sorted(c["pins"], key=_pin_sort)
         c["pages"] = sorted(c["pages"])
 
+    # connector faces (section K): cavity layout + housing colour, and which drawn pins aren't on the face
+    from .connectors import parse_connector_list
+    faces = parse_connector_list(doc)
+    n_face, off_face = 0, []
+    for code, c in comps.items():
+        f = faces.get(code)
+        if not f or not f["pins"]:
+            continue
+        c["face"] = f
+        n_face += 1
+        for pid in c["pins"]:
+            pin = pid.rsplit("-", 1)[1]
+            if pin not in f["pins"]:
+                off_face.append(pid)
+    log(f"connector faces: {n_face} components matched to section K"
+        + (f"; {len(off_face)} drawn pins not on the face: {', '.join(off_face[:8])}" if off_face else ""))
+
     # group multi-connector devices (ECM = A33..A36) by shared name
     devices = defaultdict(list)
     for code, c in comps.items():
