@@ -107,6 +107,11 @@ def analyze(page, bodies, pins_by_body):
             return any(min(_d(a, pt), _d(b, pt)) <= tol for a, b in chain)
 
         pin_of_element = {}
+        # a pin sitting right on a contact circle (internal contact pins are placed at the circle) is its pin
+        for ci, (cx, cy, rad) in enumerate(circles):
+            on = [pn for pn, xy in pins if _d(xy, (cx, cy)) <= rad + 0.8]
+            if on:
+                pin_of_element[("c", ci)] = on[0]
         for chain in chains.values():
             pin = None
             for pn, xy in pins:
@@ -117,7 +122,7 @@ def analyze(page, bodies, pins_by_body):
                 continue
             for ci, (cx, cy, rad) in enumerate(circles):
                 if touches(chain, (cx, cy), rad + 1.2):
-                    pin_of_element[("c", ci)] = pin
+                    pin_of_element.setdefault(("c", ci), pin)
             for ki, ends in enumerate(coils):
                 for e in ends:
                     if touches(chain, e, 1.5):
@@ -138,6 +143,13 @@ def analyze(page, bodies, pins_by_body):
                     if _d(end, (cx, cy)) <= rad + 1.5:
                         by_hinge.setdefault(ci, []).append(other)
                         blade_lines.setdefault(ci, []).append((end, other))
+        # a bank of parallel blades (push buttons side by side): each blade only reaches the contact along its
+        # own line, not its neighbours' (a selector's wiper fans across contacts and keeps the wide sweep)
+        dirs = [((b[0] - a[0]) / (_d(a, b) or 1), (b[1] - a[1]) / (_d(a, b) or 1)) for a, b in bl]
+        # (three or more parallel blades: two parallel wipers are usually a ganged selector, like the ignition switch)
+        par = [sum(1 for j in range(len(dirs)) if j != i and abs(dirs[i][0] * dirs[j][1] - dirs[i][1] * dirs[j][0]) < 0.05)
+               for i in range(len(dirs))]
+        bank = len(bl) >= 3 and max(par or [0]) >= 2
         switches = []
         for hinge, tips in by_hinge.items():
             if ("c", hinge) not in pin_of_element:
@@ -152,6 +164,12 @@ def analyze(page, bodies, pins_by_body):
                 # resting on the blade anywhere along it = closed; near its tip's sweep = can close
                 line_gap = min(_seg_dist((cx, cy), a, b) for a, b in blade_lines[hinge]) - rad
                 if line_gap <= 0.8 or 0.55 * L <= dh <= 1.7 * L:
+                    if bank:
+                        tip = max(tips, key=lambda t: _d(t, (hx, hy)))
+                        v1 = (tip[0] - hx, tip[1] - hy); v2 = (cx - hx, cy - hy)
+                        cosang = (v1[0] * v2[0] + v1[1] * v2[1]) / ((math.hypot(*v1) * math.hypot(*v2)) or 1)
+                        if cosang < math.cos(math.radians(30)):
+                            continue
                     gap = min(line_gap, min(_d((cx, cy), t) for t in tips) - rad)
                     cand.append((ci, gap))
             if not cand:
@@ -183,7 +201,8 @@ def analyze(page, bodies, pins_by_body):
                         continue
                     between = [l for l in shorts + dashed if min(y1, y2) < (l[0][1] + l[1][1]) / 2 < max(y1, y2)
                                and abs(l[0][0] - l[1][0]) < 0.5]
-                    if len(between) >= 2 or any(_inside(l[0], r) for l in dashed):
+                    # in a bank of push buttons, short strokes between hinges are resistors, not a gang link
+                    if (len(between) >= 2 and not bank) or any(_inside(l[0], r) for l in dashed):
                         ganged = True
         if not switches:
             continue          # a coil with no contact is a lamp filament, solenoid or motor winding
@@ -311,3 +330,65 @@ def analyze_tables(page, bodies, pin_funcs, pin_xy=None):
         if result:
             out[conn] = result
     return out
+
+
+def internal_contacts(page, rect, pin_pts):
+    """Switch contact circles inside a body that no internal lead chain connects to one of the body's pins
+    (contacts on the device's own internal wiring, like the cruise control switch's buttons). Returned as
+    (x, y, radius); the extractor gives each an internal pin so leads, resistors and blades can attach."""
+    curves, thin, blades, dashed = _page_items(page)
+    cs = [c for c in curves if all(_inside(q, rect, 3) for q in c[2])]
+    ls = [l for l in thin if _inside(l[0], rect, 3) and _inside(l[1], rect, 3)]
+    bl = [b for b in blades if _inside(b[0], rect, 3) and _inside(b[1], rect, 3)]
+    if not cs or not bl:
+        return []
+    uf = _UF()
+    for i, (a, b, _) in enumerate(cs):
+        uf.f(i)
+        for j in range(i):
+            a2, b2, _ = cs[j]
+            if min(_d(a, a2), _d(a, b2), _d(b, a2), _d(b, b2)) < 0.4:
+                uf.u(i, j)
+    groups = {}
+    for i in range(len(cs)):
+        groups.setdefault(uf.f(i), []).append(cs[i])
+    circles = []
+    for g in groups.values():
+        pts = [q for c in g for q in c[2]]
+        xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        if len(g) <= 5 and w < 5 and h < 5:
+            circles.append(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, max(w, h) / 2))
+    # switch contacts: blade hinges, and circles within a blade's sweep
+    contact = set()
+    for a, b in bl:
+        L = _d(a, b)
+        for ci, (cx, cy, rad) in enumerate(circles):
+            if min(_d(a, (cx, cy)), _d(b, (cx, cy))) <= rad + 1.5:
+                contact.add(ci)
+                hx, hy = (a if _d(a, (cx, cy)) < _d(b, (cx, cy)) else b)
+                for cj, (x2, y2, r2) in enumerate(circles):
+                    if cj != ci and 0.55 * L <= _d((x2, y2), (hx, hy)) <= 1.7 * L:
+                        contact.add(cj)
+    # lead chains (thin lines inside the body): which circles a chain links to a pin
+    ul = _UF()
+    for i, (a, b) in enumerate(ls):
+        ul.f(i)
+        for j in range(i):
+            a2, b2 = ls[j]
+            if min(_d(a, a2), _d(a, b2), _d(b, a2), _d(b, b2)) < 1.0:
+                ul.u(i, j)
+    chains = {}
+    for i in range(len(ls)):
+        chains.setdefault(ul.f(i), []).append(ls[i])
+    to_pin = set()
+    for ch in chains.values():
+        if not any(min(_d(a, xy), _d(b, xy)) <= 11 for a, b in ch for xy in pin_pts):
+            continue
+        for ci, (cx, cy, rad) in enumerate(circles):
+            if any(min(_d(a, (cx, cy)), _d(b, (cx, cy))) <= rad + 1.2 for a, b in ch):
+                to_pin.add(ci)
+    for ci, (cx, cy, rad) in enumerate(circles):      # a circle right on a pin's lead end
+        if any(_d((cx, cy), xy) <= 12 for xy in pin_pts):
+            to_pin.add(ci)
+    return [circles[ci] for ci in sorted(contact - to_pin)]

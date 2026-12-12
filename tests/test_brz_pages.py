@@ -148,14 +148,18 @@ def test_relay_internals():
     b = behaviors(338)["behaviors"]["RELAY:FAN NO.2"]                      # changeover
     assert b["switches"] == [{"common": "3", "no": ["5"], "nc": ["4"]}]
     b = behaviors(53)["behaviors"]["RELAY:ST CUT"]                         # normally closed
-    assert b["switches"] == [{"common": "3", "no": [], "nc": ["4"]}]
+    # (a page's raw reading may carry an internal pin for the unwired NO contact; the build drops it)
+    sw = [{k: [x for x in v if not x.startswith("*c")] if isinstance(v, list) else v for k, v in s.items()}
+          for s in b["switches"]]
+    assert sw == [{"common": "3", "no": [], "nc": ["4"]}]
 
 
 def test_ignition_switch_selector_54():
     r = behaviors(54)
     b = r["behaviors"]["D55"]
     assert b["kind"] == "selector" and b["ganged"]
-    assert {(s["common"], tuple(s["reach"])) for s in b["switches"]} == {("2", ("3", "4")), ("7", ("6", "8"))}
+    # AM1's wiper also reaches ST1, drawn as an internal contact tied to pin 1 (ST1)
+    assert {(s["common"], tuple(s["reach"])) for s in b["switches"]} == {("2", ("3", "4", "*c1")), ("7", ("6", "8"))}
     funcs = {t["id"]: t["extra"].get("func") for t in r["terminals"] if t["kind"] == "pin"}
     assert funcs["D55-2"] == "AM1" and funcs["D55-6"] == "IG2" and funcs["D55-8"] == "ST2"
     assert "AM1-2" not in funcs                    # terminal name inside a body is not a harness joint
@@ -357,3 +361,18 @@ def test_case_grounded_switches(tmp_path):
     assert C["D31"]["behavior"]["switches"] == [{"common": "E", "no": [], "nc": ["1"]}]    # parking brake
     assert C["G18"]["behavior"]["switches"] == [{"common": "E", "no": ["1"], "nc": []}]    # door courtesy
     assert any({e["a"], e["b"]} == {"G18-E", "GND:BODY"} for e in g["edges"])
+
+
+def test_internal_switch_contacts(tmp_path):
+    # p109 cruise control main switch: four push buttons on the switch's own internal wiring (contacts get
+    # internal pins *c1..*c8); its resistor ladder now connects; airbag squib leads are no longer shorted
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    C = g["components"]
+    assert C["z5"]["behavior"]["switches"] == [{"common": f"*c{2 * k}", "no": [f"*c{2 * k - 1}"], "nc": []} for k in (1, 2, 3, 4)]
+    assert not C["z5"]["behavior"]["ganged"]
+    assert len([k for k in C if k.startswith("RES:p109") and "Cruise Control" in C[k]["name"]]) == 3
+    adj = {}
+    for e in g["edges"]:
+        adj.setdefault(e["a"], set()).add(e["b"]); adj.setdefault(e["b"], set()).add(e["a"])
+    assert not ({"D30-2", "G11-2", "H30-2"} & (adj.get("D30-1", set()) | adj.get("G11-1", set()) | adj.get("H30-1", set())))

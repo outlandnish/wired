@@ -687,8 +687,12 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     for pn, r in pages.items():
         for conn, b in r.get("behaviors", {}).items():
             conn = alias.get(conn, conn)
-            score = len(b.get("coil", [])) + sum(len(sw.get("no", [])) + len(sw.get("nc", [])) +
-                                                  len(sw.get("reach", [])) + 1 for sw in b["switches"])
+            # richest reading wins, counting references to the device's real pins (an internal contact "*c" only
+            # half: a lamp's filament read as a "coil" on one page must not outrank the real switch on another)
+            w = lambda pins: sum(0.5 if str(x).startswith("*c") else 1 for x in pins)
+            score = w(b.get("coil", [])) + sum(w(sw.get("no", [])) + w(sw.get("nc", [])) + w(sw.get("reach", []))
+                                               + (1 if not str(sw.get("common", "")).startswith("*c") else 0.5)
+                                               for sw in b["switches"])
             if conn not in beh or score > beh[conn][0]:
                 beh[conn] = (score, dict(b, page=pn))
     # switch connection tables can come from any page; keep the richest set per component
@@ -731,6 +735,32 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                       "cond": page_cond[pn], "variants": r.get("variants", {})}
                  for pn, r in pages.items()}
     # a resistor that isn't wired on both sides is a symbol we couldn't connect: drop it (after every edge pass)
+    # an internal contact pin (*c1...) no lead reached: drop it, and any switch that needs it
+    deg = Counter(x for e in edges for x in (e["a"], e["b"]))
+    for cid, c in comps.items():
+        dead = {p for p in c.get("pins", []) if "-*c" in p and not deg[p]}
+        if not dead:
+            continue
+        c["pins"] = [p for p in c["pins"] if p not in dead]
+        for p in dead:
+            nodes.pop(p, None)
+        b = c.get("behavior")
+        if b:
+            short = {p.rsplit("-", 1)[1] for p in dead}
+            kept = []
+            for sw in b.get("switches", []):
+                if sw.get("common") in short:
+                    continue                      # the blade's own hinge isn't wired: not a usable switch
+                sw = {k: ([x for x in v if x not in short] if isinstance(v, list) else v) for k, v in sw.items()}
+                if sw.get("no") or sw.get("nc") or sw.get("reach"):
+                    kept.append(sw)
+            b["switches"] = kept
+            if b.get("coil"):
+                b["coil"] = [x for x in b["coil"] if x not in short]
+                for x in short:
+                    b.get("coil_drivers", {}).pop(x, None)
+            if not kept and b.get("kind") in ("switch", "selector", "relay"):
+                del c["behavior"]          # a relay or switch with no usable contact models nothing
     while True:          # repeat: dropping one resistor can strand its neighbour in a ladder
         deg = Counter(x for e in edges for x in (e["a"], e["b"]))
         bad = [k for k in comps if k.startswith("RES:") and not all(deg[p] for p in comps[k]["pins"])]

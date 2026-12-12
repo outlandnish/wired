@@ -8,6 +8,7 @@ Everything keeps its page coordinates so the viewer can highlight the source.
 from __future__ import annotations
 
 import math
+from collections import Counter
 import os
 import re
 from dataclasses import dataclass, field, asdict
@@ -300,9 +301,24 @@ def read_geometry(page):
         if not (r[0] + m < x < r[2] - m and r[1] + m < y < r[3] - m):
             return False
         return _in_poly((x, y), body_poly[r]) if r in body_poly else True
-    # (colour-labelled wiring inside an assembly, e.g. a squib's leads, is left out too: inside a device the
-    # model treats loads as non-conducting, and those leads would otherwise meet the load's element)
-    segs = [s for s in segs if not (s.width >= 2 and any(_mid_inside(s, r) for r in bodies))]
+    # ...unless a wire colour is printed beside it: then it is wiring inside an assembly (the cruise control
+    # switch's leads from its pins to its contacts, lamp units, the meter)
+    colour_at = [t.c for t in read_texts(page) if t.size < 9 and not t.bold and is_color_label(t.text)]
+    labelled = lambda s: any(_pt_seg_dist(c, s.a, s.b) <= 9 for c in colour_at)
+    segs = [s for s in segs if not (s.width >= 2 and any(_mid_inside(s, r) for r in bodies) and not labelled(s))]
+    # a peak of two thin diagonals inside a body (^, an airbag squib's element) is a load's artwork, not a
+    # conductor; a single diagonal jog in an internal conductor (roll connector) stays
+    diag_in = [i for i, s in enumerate(segs) if s.width < 2 and _axis(s) == "d" and any(_mid_inside(s, r) for r in bodies)]
+    peak = set()
+    for i in diag_in:
+        for j in diag_in:
+            if i < j:
+                si, sj = segs[i], segs[j]
+                shared = [p for p in (si.a, si.b) for q in (sj.a, sj.b) if _dist(p, q) < 0.6]
+                slope = lambda s: (s.b[1] - s.a[1]) / ((s.b[0] - s.a[0]) or 1e-9)
+                if shared and slope(si) * slope(sj) < 0:
+                    peak.update((i, j))
+    segs = [s for k, s in enumerate(segs) if k not in peak]
     # diodes / LEDs: a small closed triangle (hatched) with the cathode bar at its tip. Leads run straight
     # through them; cut the leads at the symbol so the diode becomes a one-way two-pin part.
     global diodes
@@ -739,6 +755,35 @@ def extract_page(page, pno: int) -> dict:
                                           {"label": (tx - 0.5, ty - 0.5, tx + 0.5, ty + 0.5)}))
                 case_grounds.append(conn)
                 break
+    # switch contacts on a device's internal wiring (not reached from its pins): an internal pin each ("*c1"...)
+    from .behavior import internal_contacts
+    pins_at = {}
+    for t in terminals:
+        if t.kind == "pin":
+            pins_at.setdefault(t.connector, []).append(t.xy)
+    done_conn = set()
+    for b in boxes:
+        conn = b.get("connector")
+        if not conn:
+            continue
+        r_ = b["rect"]
+        on_box = lambda xy: r_[0] - 12 <= xy[0] <= r_[2] + 12 and r_[1] - 12 <= xy[1] <= r_[3] + 12
+        if b.get("multi"):    # body labelled for several connectors: the one whose pins sit on it
+            counts = Counter(t.connector for t in terminals if t.kind == "pin" and on_box(t.xy)
+                             and t.connector in conn.split("/"))
+            if not counts:
+                continue
+            conn = counts.most_common(1)[0][0]
+        if conn in done_conn:
+            continue
+        found = internal_contacts(page, r_, pins_at.get(conn, []))     # the same pins the blade reader uses
+        if found:
+            done_conn.add(conn)
+        for k, (cx, cy, rad) in enumerate(found, 1):
+            terminals.append(Terminal(f"{conn}-*c{k}", "pin", (cx, cy), conn, f"*c{k}",
+                                      {"ctype": "part", "radius": rad + 1.5, "name": b.get("name", ""),
+                                       "internal": True,
+                                       "label": (cx - rad - 0.3, cy - rad - 0.3, cx + rad + 0.3, cy + rad + 0.3)}))
     # resistors: a two-pin part per zigzag whose both ends meet a lead (pins 1, 2)
     lead_ends = [q for sg in segs for q in (sg.a, sg.b)]
     for k, rz in enumerate(find_resistors(page)):
@@ -1309,6 +1354,16 @@ def extract_page(page, pno: int) -> dict:
             b = min(boxes, key=lambda bb: _rect_dist(t.xy, bb["rect"]), default=None)
             if b is not None and _rect_dist(t.xy, b["rect"]) <= 8:
                 body_of.setdefault(t.connector, b["rect"])
+                pins_by_body.setdefault(t.connector, []).append((t.pin, t.xy))
+    # internal contact pins (*c1...) belong to their connector's body too
+    for t in terminals:
+        if t.kind == "pin" and t.extra.get("internal"):
+            cur_r = body_of.get(t.connector)
+            if cur_r is None or _rect_dist(t.xy, cur_r) > 0:       # the body that holds the contact
+                holding = [bb["rect"] for bb in boxes if _rect_dist(t.xy, bb["rect"]) == 0]
+                if holding:
+                    body_of[t.connector] = max(holding, key=lambda rr: (rr[2] - rr[0]) * (rr[3] - rr[1]))
+            if (t.pin, t.xy) not in pins_by_body.get(t.connector, []):
                 pins_by_body.setdefault(t.connector, []).append((t.pin, t.xy))
     # bodies of every coded component on the page (for switch tables) and their pin function names
     from .behavior import analyze_tables

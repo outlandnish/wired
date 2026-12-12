@@ -315,7 +315,8 @@ function deviceLinks(cid, pin, rel) {
     if (pos) pairs(pos.closed);
   } else if (!b.tables) {
     for (const sw of b.switches) {
-      const closed = OVR[cid] === "closed" ? [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])] : OVR[cid] === "open" ? [] : (sw.nc || []);
+      const st = OVR[`${cid}@${b.switches.indexOf(sw)}`] || OVR[cid];      // each switch of a device can be set
+      const closed = st === "closed" ? [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])] : st === "open" ? [] : (sw.nc || []);
       if (sw.common === ep) closed.forEach(p => out.push(full(p)));
       if (closed.includes(ep)) out.push(full(sw.common));
     }
@@ -762,8 +763,16 @@ function behaviourHTML(c) {
       h += `<tr${STATE && KEYPOS[STATE] === pos.name ? ' style="background:var(--accent-soft)"' : ""}><td class="code">${esc(pos.name)}</td><td>${pos.closed.length ? pos.closed.map(([a, z]) => `${P(a)} → ${P(z)}`).join("<br>") : '<span class="sub">open</span>'}</td></tr>`;
     h += `</table><div class="sub" style="margin-top:4px" title="${esc(b.positions_source || "")}">inferred from terminal names</div>`;
   } else if (!b.tables) {
-    h += segCtl(c.id, [["", "any"], ["closed", "closed"], ["open", "open"]], OVR[c.id]) + "<br>";
-    for (const sw of b.switches) h += `${P(sw.common)} ⇄ ${[...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])].map(P).join(", ")}<br>`;
+    const ends = sw => [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])].map(P).join(", ");
+    const rest = sw => (sw.nc || []).length ? "closed at rest" : "open at rest";
+    if (b.switches.length === 1) {
+      h += segCtl(c.id, [["", "at rest"], ["closed", "closed"], ["open", "open"]], OVR[c.id]) + "<br>";
+      h += `${P(b.switches[0].common)} ⇄ ${ends(b.switches[0])} <span class="sub">${rest(b.switches[0])}</span><br>`;
+    } else b.switches.forEach((sw, i) => {          // several switches (a bank of buttons): one control each
+      const key = `${c.id}@${i}`;
+      h += `<div style="margin:3px 0">${segCtl(key, [["", "at rest"], ["closed", "closed"], ["open", "open"]], OVR[key])}
+        ${P(sw.common)} ⇄ ${ends(sw)} <span class="sub">${rest(sw)}</span></div>`;
+    });
   }
   (b.tables || []).forEach((tb, ti) => {
     const key = `${c.id}#${ti}`;

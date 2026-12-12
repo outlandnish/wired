@@ -32,10 +32,13 @@ def page_coverage(page, pno, power_page=False):
     r = extract_page(page, pno)
     paths = [seg for w in r["wires"] for seg in w["path"]]
     out = {"page": pno, "uncovered": [], "lonely_pins": [], "loose": [], "unused_pin_text": [], "unused_colour": []}
+    bodies_ = read_geometry(page)[1]
     for s in segs:
         if s.width < 2 or math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) < 4:
             continue
         mid = ((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2)
+        if any(r[0] < mid[0] < r[2] and r[1] < mid[1] < r[3] for r in bodies_):
+            continue       # a device's internal leads (to a lamp element, a squib) are internals by design
         if not any(_pt_seg(mid, (p[0], p[1]), (p[2], p[3])) <= 1.5 for p in paths):
             out["uncovered"].append([round(v, 1) for v in (*s.a, *s.b)])
     wired = Counter()
@@ -43,7 +46,8 @@ def page_coverage(page, pno, power_page=False):
         wired[w["a"]] += 1
         wired[w["b"]] += 1
     for t in r["terminals"]:
-        if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith(("DIODE:", "RES:")):
+        if t["kind"] == "pin" and not wired[t["id"]] and not t["id"].startswith(("DIODE:", "RES:")) \
+                and not t["extra"].get("internal"):
             if power_page and t["connector"].startswith(("FUSE:", "RELAY:")):
                 continue      # Power Source pages: fuse / relay outputs end in a short lead on purpose
             out["lonely_pins"].append(t["id"])
