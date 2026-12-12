@@ -135,6 +135,7 @@
   .face .hit text { fill: #fff; font-weight: 700; }
   .face text { font: 9px var(--mono); fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   svg .endring { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+  tr.dim td { opacity: .55; }
   .sup { font: 10px var(--mono); padding: 0 4px; border-radius: 3px; margin-left: 4px; white-space: nowrap; }
   .sup.batt { background: #ffe3e3; color: #c92a2a; } .sup.acc { background: #fff3bf; color: #946c00; }
   .sup.ig { background: #d3f9d8; color: #2b8a3e; } .sup.st { background: #e5dbff; color: #5f3dc4; }
@@ -439,6 +440,12 @@ function trigger(o) {
   setOvr(key, OVR[key] ? null : "auto");     // the ECU switches the coil whichever way completes it
 }
 
+/* the option settings that hidden edges need, in words ("A/T", "with Cruise Control") */
+function variantsOf(eis) {
+  const need = new Map();
+  for (const ei of eis) for (const [f, v] of G.edges[ei].cond || []) if (f in OPT && OPT[f] !== v) need.set(f, v);
+  return [...need].map(([f, v]) => f === "Automatic transmission (A/T)" ? (v ? "A/T" : "M/T") : (v ? "with " : "without ") + f).join(", ");
+}
 /* wires at this pin that the vehicle options hide, and which options would show them */
 function hiddenRow(nid) {
   const hid = (adj[nid] || []).filter(([, ei]) => !edgeOK(ei)).map(([, ei]) => G.edges[ei]);
@@ -519,12 +526,12 @@ function isStop(nid) {
   const n = G.nodes[nid] || {};
   return n.kind === "ground" || n.kind === "shield" || (n.kind === "ref" && !n.link) || (n.kind === "pin" && !PASS.has(n.ctype));
 }
-function net(start) {
+function net(start, anyVariant) {
   const seen = new Set([start]), edges = new Set(), ends = [], via = [], q = [start];
   while (q.length) {
     const c = q.shift();
     for (const [nx, ei] of adj[c] || []) {
-      if (!edgeOK(ei)) continue;
+      if (!anyVariant && !edgeOK(ei)) continue;
       edges.add(ei);
       if (seen.has(nx)) continue;
       seen.add(nx);
@@ -632,6 +639,9 @@ function selectPin(nid, stay) {
   hlEdges = r.edges;
   const c = comp(nid);
   const pgs = pagesOf(r.edges);
+  // connections that only exist in variants the vehicle options rule out: listed greyed, not dropped
+  const rAll = net(nid, true), shown = new Set(r.ends);
+  const otherEnds = rAll.ends.filter(e => !shown.has(e) && (G.nodes[e] || {}).kind !== "shield").sort();
   let h = `<div class="card"><h2>${esc(nid)}</h2>
     <div class="name">${esc(c ? c.name : "")} ${c ? `<span class="tag">${TYPE_LABEL[c.type]||c.type}</span>` : ""}</div>
     <div class="kv"><div>wire</div><div>${colorsOf(r.edges).map(chip).join(" ") || "—"}</div>
@@ -643,7 +653,7 @@ function selectPin(nid, stay) {
     <div>on pages</div><div>${pgs.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ") || "—"}</div>
     ${hiddenRow(nid)}</div></div>
     ${faceHTML(c, nid)}
-    <div class="h">Connects to (${r.ends.length})</div><table>`;
+    <div class="h">Connects to (${r.ends.length}${otherEnds.length ? ` · ${otherEnds.length} in other variants` : ""})</div><table>`;
   for (const e of r.ends.sort()) {
     const ec = comp(e), en = G.nodes[e] || {};
     if (en.kind === "ref") {
@@ -654,6 +664,13 @@ function selectPin(nid, stay) {
     }
     if (en.kind === "shield") continue;
     h += `<tr class="click" data-pin="${esc(e)}"><td class="code">${esc(e)}</td><td>${esc(ec ? ec.name : "")}</td></tr>`;
+  }
+  if (otherEnds.length) {
+    const tag = esc(variantsOf([...rAll.edges].filter(ei => !edgeOK(ei)))) || "other variant";
+    for (const e of otherEnds) {
+      const ec = comp(e);
+      h += `<tr class="click dim" data-pin="${esc(e)}" title="hidden by vehicle options"><td class="code">${esc(e)}</td><td>${esc(ec ? ec.name : "")} <span class="sub">${tag} only</span></td></tr>`;
+    }
   }
   h += "</table>";
   if (r.via.length) h += `<div class="h">Passes through</div><div class="card code" style="font-size:12px">${r.via.sort().map(v => `<span class="link" data-pin="${esc(v)}">${esc(v)}</span>`).join(" · ")}</div>`;
