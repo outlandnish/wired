@@ -743,10 +743,13 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         log("arrow references: " + ", ".join(f"{v} {k}" for k, v in stats_ref.items()))
 
     # ---- behaviour: relays (coil / contacts) and selector switches (positions)
-    beh = {}
+    beh, passes = {}, {}
     for pn, r in pages.items():
         for conn, b in r.get("behaviors", {}).items():
             conn = alias.get(conn, conn)
+            if b.get("kind") == "passive":
+                passes.setdefault(conn, set()).update(tuple(x) for x in b["passes"])
+                continue
             # richest reading wins, counting references to the device's real pins (an internal contact "*c" only
             # half: a lamp's filament read as a "coil" on one page must not outrank the real switch on another)
             w = lambda pins: sum(0.5 if str(x).startswith("*c") else 1 for x in pins)
@@ -765,6 +768,9 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     for conn, (_, b) in beh.items():
         if conn in comps:
             comps[conn]["behavior"] = b
+    for conn, ps in passes.items():            # chokes / windings inside a part with no contacts
+        if conn in comps and conn not in beh:
+            comps[conn]["passes"] = sorted([f"{conn}-{a}", f"{conn}-{b}"] for a, b in ps)
     for conn, tbs in tables.items():
         if conn in comps:
             comps[conn].setdefault("behavior", {"kind": "switch", "coil": [], "switches": [], "ganged": False})
@@ -868,6 +874,9 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "places": places,
         "buses": buses,
     }
+    from .inputs import resolve as resolve_inputs
+    graph["inputs"] = resolve_inputs(graph)
+    log(f"driver inputs: {', '.join(i['label'] for i in graph['inputs'])}")
     os.makedirs(out_dir, exist_ok=True)
     apply_service_manual(graph, pdf_path, log, service)
     if decisions:                  # your answers; tests build without them

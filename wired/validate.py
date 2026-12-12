@@ -14,6 +14,7 @@ import json
 import re
 from collections import Counter, defaultdict
 
+from .inputs import read_condition
 from .sim import Sim, applies
 
 # ---------------------------------------------------------------- expected values
@@ -86,26 +87,45 @@ def state_of(cond):
     return base
 
 
+def condition(cond, prev=None):
+    """(state, {input: setting}) for one condition: 'IG ON, brake pedal depressed' -> ('ON', {'brake': 'pressed'}).
+    A row naming only driver inputs ('The driver's door is open') is read with the ignition on; anything else
+    it needs (a temperature, a warning light) leaves it unreadable: (None, {})."""
+    found, rest = read_condition(cond, prev[1] if prev else None)
+    st = state_of(rest)
+    if st is None and found:
+        left = re.sub(r"\b(with|and|the|is|are|when|,|\.)\b|[,.]", " ", rest.lower()).strip()
+        if not left:
+            st = prev[0] if prev and prev[0] else "ON"
+        elif re.fullmatch(r"(ig|ignition( switch)?|engine switch( is)?)\s*(on|\(ig\)|on \(ig\))", left):
+            st = "ON"
+    if st is None and prev and not found:
+        st = state_of(f"{prev[2]} {cond}")
+        found = dict(prev[1]) if st else found
+    return st, found
+
+
 def expectations(cond, value):
-    """[(state, class)] for one row; a transition row 'A -> B' / 'v1 -> v2' gives one per side."""
+    """[(state, class, inputs)] for one row; a transition row 'A -> B' / 'v1 -> v2' gives one per side."""
     split = lambda s: [x.strip() for x in re.split(r"\s*(?:→|->)\s*", s or "") if x.strip()]
     cs, vs = split(cond), split(value)
     if len(cs) > 1 and len(cs) == len(vs):
-        out = []
-        prev = None
-        first = state_of(cs[0])
-        if first is None:
-            return [(None, None)]                     # "Map light OFF -> ON": not a power state change
+        out, prev = [], None
         for c, v in zip(cs, vs):
-            st = state_of(c) or (prev and state_of(f"{prev} {c}"))
+            st, found = condition(c, prev)
             if st is None:
-                return [(None, None)]
-            out.append((st, value_class(v)))
-            prev = c
+                return [(None, None, {})]
+            if prev and prev[1] and found:
+                found = {**prev[1], **found}            # "door closed -> opened": the same door
+            out.append((st, value_class(v), found))
+            prev = (st, found, c)
+        if len({(o[0], tuple(sorted(o[2].items()))) for o in out}) < len(out):
+            return [(None, None, {})]                   # the sides differ by something not simulated
         return out
     if len(vs) > 1:
-        return [(None, None)]
-    return [(state_of(cond), value_class(value))]
+        return [(None, None, {})]
+    st, found = condition(cond)
+    return [(st, value_class(value), found)]
 
 
 # ---------------------------------------------------------------- ECU behaviour from the terminal tables
@@ -134,9 +154,13 @@ def ecu_rules(graph):
         desc = sm.get("desc") or ""
         # an input/output line (immobiliser comms) idles at a level one of the two units holds it at
         output = output_ok and "output" in io or output_ok and (not io or io == "-") and not (_INPUTISH.search(desc) and not _OUTPUTISH.search(desc))
-        by_state, in_state, gnd, system = defaultdict(set), defaultdict(set), False, ""
+        by_state, in_state, gnd, system, switched = defaultdict(set), defaultdict(set), False, "", set()
         for chk in sm.get("checks", []):
-            for st, cls in expectations(chk.get("cond"), chk.get("value")):
+            for st, cls, ins in expectations(chk.get("cond"), chk.get("value")):
+                if ins:
+                    if cls in ("high", "low"):
+                        switched.add(cls)       # depends on a pedal / switch: a check, not a rule
+                    continue
                 if st == "*" and cls == "ground":
                     gnd = True
                 elif st and cls in ("high", "low") and not output and output_ok:
@@ -154,6 +178,9 @@ def ecu_rules(graph):
         if drive and not gnd:
             rule["drive"] = drive
             rule["system"] = system or sm.get("system", "")
+        # an input read high with its switch open and low with it closed to ground: pulled up inside the unit
+        if not rule and not output and output_ok and switched == {"high", "low"} and _switch_to_ground(graph, pid) == (True, False):
+            rule = {"pullup": True}
         if rule:
             out[pid] = rule
         elif by_in := {s: next(iter(v)) for s, v in in_state.items() if len(v) == 1}:
@@ -168,6 +195,43 @@ def ecu_rules(graph):
                 continue
             out[q] = {"drive": dict(lvls), "system": system, "from": pid}
     return out
+
+
+def _switch_to_ground(graph, pid):
+    """(reaches ground, reaches a feed): where a pin's wire goes through switches and relay contacts (in any
+    position), not through other parts. A pull-up input only switches to ground; ILL+ is fed (TAIL)."""
+    by = defaultdict(list)
+    for e in graph["edges"]:
+        if e["kind"] in ("wire", "jb", "internal"):
+            by[e["a"]].append(e["b"])
+            by[e["b"]].append(e["a"])
+    N, C = graph["nodes"], graph.get("components") or {}
+    sources = set(graph.get("sources") or [])
+    seen, st, gnd, feed = {pid}, [pid], False, False
+    while st:
+        x = st.pop()
+        n = N.get(x, {})
+        if n.get("kind") == "ground":
+            gnd = True
+            continue
+        c = C.get(n.get("connector"), {})
+        if x in sources or c.get("type") == "fuse":
+            feed = True
+            continue
+        nxt = list(by[x])
+        b = c.get("behavior") or {}
+        if x != pid and b.get("kind") in ("switch", "selector"):
+            nxt += c["pins"]
+        elif x != pid and b.get("kind") == "relay":
+            nxt += [f"{c['id']}-{q}" for sw in b.get("switches", []) if x.rsplit("-", 1)[-1] in [sw["common"]] + sw.get("no", []) + sw.get("nc", [])
+                    for q in [sw["common"]] + sw.get("no", []) + sw.get("nc", [])]
+        elif x != pid and n.get("kind") == "pin" and c.get("type") == "part":
+            continue
+        for y in nxt:
+            if y not in seen:
+                seen.add(y)
+                st.append(y)
+    return gnd, feed
 
 
 def _wired_to(graph, pid):
@@ -200,8 +264,14 @@ STATES = ("OFF", "ACC", "ON", "START", "RUN")
 
 def validate(graph, options=None, log=print, limit=40):
     options = options or {}
-    sims = {st: Sim(graph, state=st, options=options).run() for st in STATES}
-    probe = sims["OFF"] and Sim(graph, options=options)
+    cache = {}
+
+    def sim(st, ins):
+        key = (st, tuple(sorted(ins.items())))
+        if key not in cache:
+            cache[key] = Sim(graph, state=st, options=options, inputs=ins).run()
+        return cache[key]
+    probe = Sim(graph, options=options)
     rows, skipped = [], Counter()
     for pid, n in graph["nodes"].items():
         sm = n.get("sm")
@@ -215,7 +285,7 @@ def validate(graph, options=None, log=print, limit=40):
             if not applies(chk.get("system") or sm.get("system"), options):
                 skipped["section for another variant"] += 1
                 continue
-            for st, cls in expectations(chk.get("cond"), chk.get("value")):
+            for st, cls, ins in expectations(chk.get("cond"), chk.get("value")):
                 if cls is None:
                     skipped["value not checkable (pulse, sensor voltage, resistance)"] += 1
                     continue
@@ -224,7 +294,7 @@ def validate(graph, options=None, log=print, limit=40):
                     continue
                 states = STATES if st == "*" else (st,)
                 for s in states:
-                    r = sims[s]
+                    r = sim(s, ins)
                     if pid in r.manual:
                         skipped["set from the manual itself (an ECU's own output or ground)"] += 1
                         continue
@@ -235,9 +305,18 @@ def validate(graph, options=None, log=print, limit=40):
                         continue
                     rows.append({"pin": pid, "func": n.get("func", ""), "desc": sm.get("desc", ""), "state": s,
                                  "expect": cls, "got": got, "ok": ok, "cond": chk.get("cond"), "value": chk.get("value"),
-                                 "system": chk.get("system") or sm.get("system", ""), "page": chk.get("page")})
+                                 "system": chk.get("system") or sm.get("system", ""), "page": chk.get("page"),
+                                 "inputs": ins})
                     if st == "*" and cls in ("ground", "open"):
                         break                         # a resistance to ground doesn't depend on the power state
+    # the manual giving both readings for the same pin, state and inputs (two variants' rows, or a misprint)
+    seen = defaultdict(set)
+    for r in rows:
+        seen[(r["pin"], r["state"], tuple(sorted(r["inputs"].items())))].add(r["expect"])
+    both = [r for r in rows if len(seen[(r["pin"], r["state"], tuple(sorted(r["inputs"].items())))]) > 1]
+    if both:
+        skipped["the manual gives both readings (variant rows)"] += len(both)
+        rows = [r for r in rows if r not in both]
     ok = sum(r["ok"] for r in rows)
     log(f"checked {len(rows)} expectations from the service manual: {ok} agree, {len(rows) - ok} disagree")
     for k, v in skipped.most_common():

@@ -40,6 +40,8 @@ def _page_items(page):
     from .extract import geometry
     geo = geometry(page)
     curves, thin, blades, dashed = [], [], [], []
+    _STUBS.clear()
+    _STUBS[id(page)] = []
     for p, w, col, is_dashed in geo.curves:
         curves.append((p[0], p[3], list(p)))
     for st in geo.strokes:
@@ -52,7 +54,12 @@ def _page_items(page):
             thin.append((a, b))
         elif 1.2 <= w < 2.5 and abs(a[0] - b[0]) > 1 and abs(a[1] - b[1]) > 1:
             blades.append((a, b))
+        elif w >= 2.5 and (abs(a[0] - b[0]) < 0.5 or abs(a[1] - b[1]) < 0.5):
+            _STUBS.setdefault(id(page), []).append((a, b))     # a wire's coloured stub running into a body
     return curves, thin, blades, dashed
+
+
+_STUBS = {}
 
 
 def analyze(page, bodies, pins_by_body):
@@ -111,6 +118,24 @@ def analyze(page, bodies, pins_by_body):
                 a2, b2 = ls[j]
                 if min(_d(a, a2), _d(a, b2), _d(b, a2), _d(b, b2)) < 1.0:
                     ul.u(i, j)
+        if not bl:
+            # no blades: small circles are junction dots (a filter's choke meeting its RC branch), so leads
+            # meeting at one are one conductor
+            dots = []
+            for g in groups.values():
+                pts = [q for c in g for q in c[2]]
+                xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+                if max(xs) - min(xs) < 5 and max(ys) - min(ys) < 5:
+                    dots.append(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, max(max(xs) - min(xs), max(ys) - min(ys)) / 2))
+            # T-junctions: a lead ending on another lead's run (the dot drawn as a ring of tiny strokes)
+            for i, (a, b) in enumerate(ls):
+                for j, (a2, b2) in enumerate(ls):
+                    if i != j and (_seg_dist(a, a2, b2) <= 0.6 or _seg_dist(b, a2, b2) <= 0.6):
+                        ul.u(i, j)
+            for (cx, cy, rad) in dots:
+                at = [i for i, (a, b) in enumerate(ls) if _seg_dist((cx, cy), a, b) <= rad + 1.2]
+                for i in at[1:]:
+                    ul.u(at[0], i)
         chains = {}
         for i in range(len(ls)):
             chains.setdefault(ul.f(i), []).append(ls[i])
@@ -124,12 +149,21 @@ def analyze(page, bodies, pins_by_body):
             on = [pn for pn, xy in pins if _d(xy, (cx, cy)) <= rad + 0.8]
             if on:
                 pin_of_element[("c", ci)] = on[0]
+        stubs = [st for st in _STUBS.get(id(page), []) if _inside(st[0], r, 3) and _inside(st[1], r, 3)]
         for chain in chains.values():
             pin = None
             for pn, xy in pins:
                 if any(min(_d(a, xy), _d(b, xy)) <= 11 for a, b in chain):
                     pin = pn
                     break
+            if pin is None and not bl:
+                # a lead reaching its pin through the wire's coloured stub drawn inside the body (a solid colour
+                # has no thin stripe to follow)
+                for pn, xy in pins:
+                    if any(min(_d(sa, xy), _d(sb, xy)) <= 11 and any(min(_d(a, q), _d(b, q)) <= 1.5 for a, b in chain
+                                                                    for q in (sa, sb)) for sa, sb in stubs):
+                        pin = pn
+                        break
             if pin is None:
                 continue
             for ci, (cx, cy, rad) in enumerate(circles):
@@ -175,7 +209,7 @@ def analyze(page, bodies, pins_by_body):
                 if o is not None and o in by_hinge and h in by_hinge:
                     drop = o if n_cands(h) >= n_cands(o) else h
                     by_hinge.pop(drop, None)
-        switches = []
+        cands = {}
         for hinge, tips in by_hinge.items():
             if ("c", hinge) not in pin_of_element:
                 continue
@@ -197,8 +231,19 @@ def analyze(page, bodies, pins_by_body):
                             continue
                     gap = min(line_gap, min(_d((cx, cy), t) for t in tips) - rad)
                     cand.append((ci, gap))
-            if not cand:
-                continue
+            if cand:
+                cands[hinge] = cand
+        # two-way switch drawn as side-by-side blades (a stop light switch: 1-2 open, 4-3 closed, ganged): when there
+        # are as many contacts as blades, each contact belongs to the blade it is nearest, not to every sweep
+        allc = {ci for c in cands.values() for ci, _ in c}
+        if len(cands) >= 2 and len(allc) == len(cands) and not coil_pins:
+            best = {ci: min((gap, h) for h, c in cands.items() for cj, gap in c if cj == ci) for ci in allc}
+            mine = {h: [(ci, g) for ci, g in c if best[ci][1] == h] for h, c in cands.items()}
+            if all(len(v) == 1 for v in mine.values()):
+                cands = mine
+        switches = []
+        for hinge, cand in cands.items():
+            hx, hy = circles[hinge][:2]
             common = pin_of_element[("c", hinge)]
             if coil_pins:
                 # relay: touching contact = normally closed, nearest open one = normally open
@@ -230,7 +275,16 @@ def analyze(page, bodies, pins_by_body):
                     if (len(between) >= 2 and not bank) or any(_inside(l[0], r) for l in dashed):
                         ganged = True
         if not switches:
-            continue          # a coil with no contact is a lamp filament, solenoid or motor winding
+            # a coil with no contact is a solenoid, motor winding or a noise filter's choke: it carries current
+            # between the two pins on its ends (a feed passes through it)
+            passes = []
+            for ki in range(len(coils)):
+                ps = sorted(pin_of_element.get(("k", ki), set()), key=_pinkey)
+                if len(ps) == 2 and not any(str(x).startswith("*") for x in ps):
+                    passes.append(ps)
+            if passes and not bl:
+                out[conn] = {"kind": "passive", "coil": [], "switches": [], "passes": passes}
+            continue
         kind = "relay" if coil_pins else ("selector" if any("reach" in s for s in switches) else "switch")
         out[conn] = {"kind": kind, "coil": coil_pins, "switches": switches, "ganged": ganged}
     return out

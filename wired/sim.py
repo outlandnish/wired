@@ -12,8 +12,6 @@ from collections import defaultdict
 PASS = {"jb", "joint", "junction"}
 KEYPOS = {"OFF": "LOCK", "ACC": "ACC", "ON": "ON", "START": "START", "RUN": "ON"}
 REST = {"off", "free", "lock"}
-# pressed while cranking: push start won't engage the starter with the clutch out
-START_PRESSED = re.compile(r"clutch start switch", re.I)
 
 
 # service manual sections written for one variant: (words in the section title, vehicle option, value)
@@ -31,6 +29,23 @@ def applies(system, options):
     return True
 
 
+def switch_closed(sw, st):
+    """Contacts a switch blade closes: as drawn (normally-closed, or a selector's resting contact), "pressed"
+    (normally-open ones instead), "to:<pin>" (a selector's wiper on that contact), "open", or "closed" (all)."""
+    allc = (sw.get("no") or []) + (sw.get("nc") or []) + (sw.get("reach") or [])
+    if st == "closed":
+        return allc
+    if st == "open":
+        return []
+    if st == "rest":
+        st = None
+    if st == "pressed":
+        return sw.get("no") or []
+    if st and st.startswith("to:"):
+        return [st[3:]] if st[3:] in allc else []
+    return (sw.get("nc") or []) + (sw.get("at_rest") or [])
+
+
 class Result:
     def __init__(self, live, gnd, rel, manual=frozenset()):
         self.live, self.gnd, self.rel = live, gnd, rel
@@ -38,17 +53,21 @@ class Result:
 
 
 class Sim:
-    def __init__(self, graph, state=None, options=None, overrides=None, ecu=True):
+    def __init__(self, graph, state=None, options=None, overrides=None, ecu=True, inputs=None):
+        from .inputs import overrides as input_overrides, resolve
         self.G = graph
         self.state = state
         self.opt = options or {}            # vehicle options: {"A/T": False, ...}
-        self.ovr = dict(overrides or {})    # same keys as the viewer: relay id, "drive:<pin>", "<cid>#<table>", ...
+        # driver inputs ({"brake": "pressed"}) become switch overrides; anything set by hand wins
+        cat = graph.get("inputs") if graph.get("inputs") is not None else resolve(graph)
+        self.ovr = {**input_overrides(cat, inputs or {}, state), **dict(overrides or {})}
         self.adj = defaultdict(list)
         for i, e in enumerate(graph["edges"]):
             self.adj[e["a"]].append((e["b"], i))
             self.adj[e["b"]].append((e["a"], i))
         self._ecu = None
         self.use_ecu = ecu                  # False: power states only, no ECU decisions (internal grounds stay)
+        self.pullups = []                   # unit inputs pulled up inside: high unless something grounds them
         self.ruled = {}                     # coil-driving outputs the manual sets in this state: pin -> high / low
 
     # ---------------------------------------------------------------- edges and devices
@@ -77,8 +96,13 @@ class Sim:
             return [p for p in c["pins"] if p != pin]
         b = c.get("behavior")
         if not b:
-            # a load (valve, injector, motor...): a feed shows through it, ground doesn't flow back
-            return [p for p in c["pins"] if p != pin] if c.get("load") and mode == "live" else []
+            # a load (valve, injector, motor...): a feed shows through it, ground doesn't flow back; so does a
+            # choke or winding drawn inside a part (the stop lamp feed through the noise filter)
+            if mode != "live":
+                return []
+            if c.get("load"):
+                return [p for p in c["pins"] if p != pin]
+            return [q for pr in c.get("passes") or [] if pin in pr for q in pr if q != pin]
         if b.get("kind") == "diode":
             return [full("K")] if mode == "live" and ep == "A" else []
         if b.get("kind") == "resistor":
@@ -108,10 +132,8 @@ class Sim:
                 pairs(pos["closed"])
         elif not b.get("tables"):
             for k, sw in enumerate(b.get("switches", [])):
-                st = self.ovr.get(f"{cid}@{k}") or self.ovr.get(cid) or \
-                    ("closed" if self.state == "START" and START_PRESSED.search(c.get("name") or "") else None)
-                allc = sw.get("no", []) + sw.get("nc", []) + sw.get("reach", [])
-                closed = allc if st == "closed" else [] if st == "open" else sw.get("nc", [])
+                st = self.ovr.get(f"{cid}@{k}") or self.ovr.get(cid)
+                closed = switch_closed(sw, st)
                 if sw.get("common") == ep:
                     out.extend(full(p) for p in closed)
                 if ep in closed:
@@ -176,6 +198,7 @@ class Sim:
         pins grounded inside a unit, and outputs read low - a low reading on a pin that something pulls up
         means the unit is sinking it (a low-side driver); with nothing pulling it up it means "not driving"."""
         src, gnd, sink, ruled = [], [], [], {}
+        self.pullups = []
         coil = {o["driver"] for o in self.ecu_outputs()}
         for pid, r in (self.G.get("ecu_rules") or {}).items():
             if self.ovr.get(f"drive:{pid}") or pid not in self.G["nodes"]:
@@ -183,7 +206,9 @@ class Sim:
             mine = [i for _, i in self.adj[pid]]
             if mine and not any(self.edge_ok(i) for i in mine):
                 continue                                        # this pin isn't in this car
-            if r.get("gnd"):
+            if r.get("pullup"):
+                self.pullups.append(pid)
+            elif r.get("gnd"):
                 gnd.append(pid)
             elif self.use_ecu and self.state and applies(r.get("system"), self.opt):
                 lvl = (r.get("drive") or {}).get(self.state)
@@ -232,7 +257,7 @@ class Sim:
             grounds = base_g + [d for d, o, a in autos if a != "src" and o["other"] in live]
             pl, pg = len(live), len(gnd)
             gnd = self.spread(grounds, rel, "gnd")
-            live = self.spread(srcs, rel, "live", gnd)
+            live = self.spread(srcs + [p for p in self.pullups if p not in gnd], rel, "live", gnd)
             changed = False
             for c in relays:
                 if why.get(c["id"]) == "override":

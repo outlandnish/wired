@@ -1,0 +1,155 @@
+"""Driver inputs: pedals, doors, gear and the switches you reach from the seat, each tied to the switches drawn
+in the wiring diagram, so the simulation (and the service-manual checks) can say "brake pressed" instead of
+"close A22 1-2 and open 4-3".
+
+    resolve(graph) -> [{"id": "brake", "label": "Brake pedal", "settings": [...], "default": "released",
+                        "parts": [{"cid": "A22", "map": {"pressed": "pressed"}}, ...]}]
+    overrides(graph, {"brake": "pressed"}, state) -> {"A22": "pressed"}   (the simulator's override keys)
+
+A switch override value is "pressed" (normally-open contacts close, normally-closed ones open), "to:<pin>" (a
+selector's wiper on that contact), "open", "closed" or a position-table position name. Anything not listed
+stays as drawn.
+
+Which way a switch is drawn is what the manual's own test values check: `wired validate` reads rows like
+"With driver's door closed -> opened" through the phrases below, so a wrong mapping shows up as disagreements.
+"""
+from __future__ import annotations
+
+import re
+
+# id, label, settings (first = as drawn / default), parts: (component-name regex, {setting: override value}),
+# by_state: settings that go with a power state unless you set them (the clutch is down while cranking)
+CATALOG = [
+    {"id": "brake", "label": "Brake pedal", "settings": ["released", "pressed"],
+     "parts": [(r"^stop light switch", {"pressed": "pressed"})], "by_state": {"START": "pressed"}},
+    {"id": "clutch", "label": "Clutch pedal", "settings": ["released", "pressed"],
+     "parts": [(r"^clutch (start )?switch", {"pressed": "pressed"})], "by_state": {"START": "pressed"}},
+    {"id": "gear", "label": "Gear", "settings": ["neutral", "in gear", "reverse"],
+     "parts": [(r"^park/neutral position switch", {"in gear": "pressed|other", "reverse": "pressed|other",
+                                                   "neutral": "N"}),
+               (r"^back.up light switch", {"reverse": "pressed"})]},
+    {"id": "door_lh", "label": "Driver's door (LH)", "settings": ["closed", "open"],
+     "parts": [(r"door courtesy (light )?switch.*\bLH\b", {"open": "pressed"})]},
+    {"id": "door_rh", "label": "Passenger's door (RH)", "settings": ["closed", "open"],
+     "parts": [(r"door courtesy (light )?switch.*\bRH\b", {"open": "pressed"})]},
+    {"id": "lights", "label": "Light switch", "settings": ["Off", "Tail", "Head", "AUTO"],
+     "parts": [(r"^headlight dimmer switch", {s: s for s in ("Off", "Tail", "Head", "AUTO")})]},
+    {"id": "beam", "label": "Headlight beam", "settings": ["Low", "High", "Flash"],
+     "parts": [(r"^headlight dimmer switch", {s: s for s in ("Low", "High", "Flash")})]},
+    {"id": "rheostat", "label": "Light control rheostat", "settings": ["off", "on"],
+     "parts": [(r"^light control rheostat", {"on": "pressed"})]},
+    {"id": "map_light", "label": "Map light", "settings": ["door", "on", "off"],
+     "parts": [(r"^map light", {"on": "to:1", "off": "open", "door": "to:3"})]},
+    {"id": "wiper", "label": "Wiper", "settings": ["Off", "Mist", "Intermittent", "Low", "High"],
+     "parts": [(r"^windshield wiper switch", {s: s for s in ("Off", "Mist", "Intermittent", "Low", "High")})]},
+    {"id": "washer", "label": "Washer", "settings": ["Off", "On"],
+     "parts": [(r"^windshield wiper switch", {"On": "On", "Off": "Off"})]},
+    {"id": "seat_heat_lh", "label": "Seat heater LH", "settings": ["Off", "Low", "High"],
+     "parts": [(r"^seat heater switch LH", {s: s for s in ("Off", "Low", "High")})]},
+    {"id": "seat_heat_rh", "label": "Seat heater RH", "settings": ["Off", "Low", "High"],
+     "parts": [(r"^seat heater switch RH", {s: s for s in ("Off", "Low", "High")})]},
+    {"id": "trunk_button", "label": "Trunk opener button", "settings": ["released", "pressed"],
+     "parts": [(r"^luggage door opening switch", {"pressed": "pressed"})]},
+    # not a control, but follows the engine: oil pressure opens the switch once it runs
+    {"id": "oil_pressure", "label": "Engine oil pressure", "settings": ["none", "normal"],
+     "parts": [(r"^engine oil pressure switch", {"normal": "pressed"})], "by_state": {"RUN": "normal"}},
+]
+
+
+def _table_for(b, value):
+    for ti, tb in enumerate(b.get("tables") or []):
+        if any(p["name"] == value for p in tb["positions"]):
+            return ti
+    return None
+
+
+def resolve(graph):
+    """The catalog, tied to this diagram's switches; inputs with no matching switch are left out."""
+    comps = graph["components"]
+    out = []
+    for inp in CATALOG:
+        parts = []
+        for rx, m in inp["parts"]:
+            for cid, c in sorted(comps.items()):
+                b = c.get("behavior") or {}
+                if not re.search(rx, c.get("name") or "", re.I) or b.get("kind") in (None, "relay", "diode", "resistor"):
+                    continue
+                keyed = {}
+                for setting, vals in m.items():
+                    for val in vals.split("|"):          # alternatives: a plain switch or a position table
+                        if b.get("tables"):
+                            ti = _table_for(b, val)
+                            if ti is not None:
+                                keyed[setting] = [f"{cid}#{ti}", val]
+                                break
+                        elif val in ("pressed", "open", "closed", "rest") or val.startswith("to:"):
+                            keyed[setting] = [cid, val]
+                            break
+                if len(keyed) >= min(2, len(m)):         # a washer table's "Off" alone isn't the wiper
+                    # settings this switch doesn't name put it back as drawn (or at its table's rest position)
+                    parts.append({"cid": cid, "map": keyed})
+        if parts:
+            out.append({"id": inp["id"], "label": inp["label"], "settings": inp["settings"],
+                        "default": inp["settings"][0], "by_state": inp.get("by_state", {}), "parts": parts})
+    return out
+
+
+def overrides(inputs, chosen, state=None):
+    """{override key: value} for the chosen settings (plus what the power state implies)."""
+    ovr = {}
+    for inp in inputs:
+        s = chosen.get(inp["id"]) or inp["by_state"].get(state or "") or inp["default"]
+        for p in inp["parts"]:            # a setting a switch doesn't name leaves it as drawn / at rest
+            kv = p["map"].get(s)
+            if kv:
+                ovr[kv[0]] = kv[1]
+    return ovr
+
+
+# ---------------------------------------------------------------- reading the manual's conditions
+_DOOR = r"(?:door|door glass)"
+PHRASES = [
+    (r"brake pedal(?: is| \*1)? (?:depressed|pressed)|depress(?:ing)? the brake pedal", "brake", "pressed"),
+    (r"brake pedal(?: is)? released|remove your foot from the brake pedal|brake pedal is not depressed", "brake", "released"),
+    (r"clutch pedal(?: is| \*2)? (?:depressed|pressed)|depress(?:ing)? the clutch pedal", "clutch", "pressed"),
+    (r"clutch pedal(?: is)? released|remove your foot from the clutch pedal", "clutch", "released"),
+    (r"(?:shift lever|shift position)(?: is)? (?:at |in )?(?:the )?(?:p or n|n)(?: position)?", "gear", "neutral"),
+    (r"(?:shift lever|shift position)(?: is)? (?:except at|other than|not (?:at|in)) (?:the )?p or n(?: position)?|"
+     r"other than p or n", "gear", "in gear"),
+    (r"driver[’']?s?(?: side)? " + _DOOR + r"(?: is)? open(?:ed)?", "door_lh", "open"),
+    (r"driver[’']?s?(?: side)? " + _DOOR + r"(?: is)? closed", "door_lh", "closed"),
+    (r"passenger[’']?s?(?: side)? " + _DOOR + r"(?: is)? open(?:ed)?", "door_rh", "open"),
+    (r"passenger[’']?s?(?: side)? " + _DOOR + r"(?: is)? closed", "door_rh", "closed"),
+    (r"night illumination on|light control switch (?:at |in )?tail", "lights", "Tail"),
+    (r"night illumination off|light control switch off", "lights", "Off"),
+    (r"light control rheostat on|rheostat on", "rheostat", "on"),
+    (r"light control rheostat off|rheostat off", "rheostat", "off"),
+    (r"map light(?: assy)? on", "map_light", "on"),
+    (r"map light(?: assy)? off", "map_light", "off"),
+]
+# words that make a later side of "A -> B" mean the same input as the side before it
+_BARE = {"opened": "open", "open": "open", "closed": "closed", "on": None, "off": None,
+         "depressed": "pressed", "released": "released"}
+
+
+def read_condition(text, prev=None):
+    """'IG ON, brake pedal depressed' -> ({'brake': 'pressed'}, leftover text). `prev` (the previous side of a
+    transition) lets a bare 'opened' mean the same door."""
+    t = (text or "").lower()
+    found = {}
+    for rx, inp, s in PHRASES:
+        if re.search(rx, t, re.I):
+            found.setdefault(inp, s)
+            t = re.sub(rx, " ", t, flags=re.I)
+    if not found and prev:
+        w = t.strip(" ,.").split()
+        if len(w) == 1 and w[0] in _BARE and len(prev) == 1:
+            inp = next(iter(prev))
+            val = _BARE[w[0]]
+            if val is None:
+                opts = next((c["settings"] for c in CATALOG if c["id"] == inp), [])
+                val = next((o for o in opts if o.lower() == w[0]), None)
+            if val:
+                found[inp] = val
+                t = ""
+    return found, t

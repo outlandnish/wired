@@ -232,6 +232,33 @@ function setOvr(key, val) {
 }
 let STATE = null;
 try { STATE = localStorage.getItem("wired-state") || null; } catch (e) {}
+/* driver inputs (brake pedal, doors, light switch...): settings you pick; each becomes switch overrides */
+let INPUTS = {};
+try { INPUTS = JSON.parse(localStorage.getItem("wired-inputs") || "{}"); } catch (e) { INPUTS = {}; }
+function setInput(id, v) {
+  if (!v) delete INPUTS[id]; else INPUTS[id] = v;
+  try { localStorage.setItem("wired-inputs", JSON.stringify(INPUTS)); } catch (e) {}
+  refreshAll();
+}
+/* override for a key: set by hand first, then what the driver inputs (and the power state) imply */
+function ov(key) {
+  if (key in OVR) return OVR[key];
+  for (const inp of G.inputs || []) {
+    const s = INPUTS[inp.id] || (inp.by_state || {})[STATE || ""] || inp.default;
+    for (const p of inp.parts) { const kv = p.map[s]; if (kv && kv[0] === key) return kv[1]; }
+  }
+  return undefined;
+}
+/* contacts a switch blade closes: as drawn (normally-closed / a selector's resting contact), "pressed" (the
+   normally-open ones instead), "to:<pin>", "open", "closed" (all) */
+function switchClosed(sw, st) {
+  const all = [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])];
+  if (st === "closed") return all;
+  if (st === "open") return [];
+  if (st === "pressed") return sw.no || [];
+  if (st && st.startsWith("to:")) return all.includes(st.slice(3)) ? [st.slice(3)] : [];
+  return [...(sw.nc || []), ...(sw.at_rest || [])];
+}
 const KEYPOS = { OFF: "LOCK", ACC: "ACC", ON: "ON", START: "START", RUN: "ON" };
 let NO_ECU = false;      // supply classification: power modes only, no ECM decisions
 /* ECU outputs a push-start power state switches on */
@@ -310,7 +337,9 @@ function deviceLinks(cid, pin, rel) {
   if (c.type === "fuse") return c.pins.filter(p => p !== pin);
   const b = c.behavior;
   // a load (valve, injector, motor...): a feed shows through it, ground doesn't flow back
-  if (!b) return c.load && SPREAD === "live" ? c.pins.filter(p => p !== pin) : [];
+  // ... and a choke or winding drawn inside a part (the stop lamp feed through the noise filter)
+  if (!b) return SPREAD !== "live" ? [] : c.load ? c.pins.filter(p => p !== pin)
+    : (c.passes || []).filter(pr => pr.includes(pin)).flat().filter(q => q !== pin);
   if (b.kind === "diode") return SPREAD === "live" && ep === "A" ? [full("K")] : [];
   // a load (resistor, lamp) passes a feed but ground doesn't flow back through it: a tail lamp's LED resistor
   // between its feed and ground must not ground the whole tail feed
@@ -331,16 +360,15 @@ function deviceLinks(cid, pin, rel) {
     if (pos) pairs(pos.closed);
   } else if (!b.tables) {
     for (const sw of b.switches) {
-      // each switch of a device can be set; push start won't crank with the clutch out, so it's pressed in START
-      const st = OVR[`${cid}@${b.switches.indexOf(sw)}`] || OVR[cid] ||
-        (STATE === "START" && /clutch start switch/i.test(c.name || "") ? "closed" : undefined);
-      const closed = st === "closed" ? [...(sw.no || []), ...(sw.nc || []), ...(sw.reach || [])] : st === "open" ? [] : (sw.nc || []);
+      // each switch of a device can be set by hand, or follows a driver input (the brake pedal, a door...)
+      const st = ov(`${cid}@${b.switches.indexOf(sw)}`) || ov(cid);
+      const closed = switchClosed(sw, st);
       if (sw.common === ep) closed.forEach(p => out.push(full(p)));
       if (closed.includes(ep)) out.push(full(sw.common));
     }
   }
   (b.tables || []).forEach((tb, ti) => {
-    const want = OVR[`${cid}#${ti}`] || restPos(tb);
+    const want = ov(`${cid}#${ti}`) || restPos(tb);
     const pos = tb.positions.find(p => p.name === want);
     if (pos) pairs(pos.closed);
   });
@@ -381,12 +409,14 @@ function pinInCar(pid) {
   return !mine.length || mine.some(i => edgeOK(i));
 }
 let RULED = {};      // relay-coil outputs the service manual sets in this state: pin -> high / low
+let PULLUPS = [];   // unit inputs pulled up inside: high unless something grounds them
 function ecuRules() {
-  const src = [], gnd = [], sink = []; RULED = {};
+  const src = [], gnd = [], sink = []; RULED = {}; PULLUPS = [];
   const coil = new Set(ecuOutputs().map(o => o.driver));
   for (const [pid, r] of Object.entries(G.ecu_rules || {})) {
     if (OVR["drive:" + pid] || !G.nodes[pid] || !pinInCar(pid)) continue;
-    if (r.gnd) gnd.push(pid);
+    if (r.pullup) PULLUPS.push(pid);
+    else if (r.gnd) gnd.push(pid);
     else if (!NO_ECU && STATE && sectionApplies(r.system)) {
       const lvl = (r.drive || {})[STATE];
       // a relay-coil output: "high" may be sourcing it or just the coil's pull-up, so it goes with the coil drivers
@@ -431,7 +461,7 @@ function solve(ecuSrc, ecuGnd, manual) {
     const grounds = baseG.concat(autos.filter(a => a.a !== "src" && live.has(a.o.otherPin)).map(a => a.d));
     const prevL = live.size, prevG = gnd.size;
     gnd = spread(grounds, rel, "gnd");
-    live = spread(srcs, rel, "live", gnd);     // a feed into a grounded net is a load or short: it stops there
+    live = spread(srcs.concat(PULLUPS.filter(p => !gnd.has(p))), rel, "live", gnd);     // a feed into a grounded net is a load or short: it stops there
     let changed = false;
     for (const c of relays) {
       if (why[c.id] === "override") continue;
@@ -546,6 +576,14 @@ function renderOpts() {
       `<option value="${x}" ${STATE === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
     ${Object.keys(OVR).length ? `<div class="row"><span>${Object.keys(OVR).length} state override${Object.keys(OVR).length > 1 ? "s" : ""}: ${
       esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "").replace(/^drive:/, "")} ${v}`).join(", "))}</span><button id="ovrReset" class="nav">reset</button></div>` : ""}
+    ${(G.inputs || []).length ? `<div class="h">Driver inputs${Object.keys(INPUTS).length ? ` <button id="inReset" class="nav">reset</button>` : ""}</div>` +
+      G.inputs.map(inp => {
+        const auto = (inp.by_state || {})[STATE || ""];
+        return `<div class="row"><span>${esc(inp.label)}</span><select data-in="${esc(inp.id)}">
+          <option value="">${esc(auto || inp.default)}${auto ? ` (${esc(STATE)})` : ""}</option>
+          ${inp.settings.filter(x => x !== (auto || inp.default)).map(x => `<option value="${esc(x)}" ${INPUTS[inp.id] === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
+          </select></div>`;
+      }).join("") : ""}
     <div class="h">Options</div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
@@ -557,10 +595,12 @@ function renderOpts() {
   }
   $("#optsPanel").innerHTML = h;
   if ($("#ovrReset")) $("#ovrReset").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); renderOpts(); refreshAll(); };
+  $("#optsPanel").querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => { setInput(sl.dataset.in, sl.value); renderOpts(); });
+  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} renderOpts(); refreshAll(); };
   $("#stateSel").onchange = () => {
     STATE = $("#stateSel").value || null; SIM = !!STATE;
     try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
-    refreshAll();
+    renderOpts(); refreshAll();
   };
   $("#optsPanel").querySelectorAll("select[data-f]").forEach(sl => sl.onchange = () => {
     const f = sl.dataset.f;

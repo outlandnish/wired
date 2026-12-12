@@ -585,8 +585,13 @@ def test_simulation_and_service_manual_checks(tmp_path):
     assert value_class("10 to 13V 1 V or less") is None
     assert state_of("Engine switch on (ACC)") == "ACC" and state_of("IG ON") == "ON"
     assert state_of("With IG ON, the accelerator pedal is fully open.") is None
-    assert expectations("IG OFF →ON", "1 V or less →10 to 14 V") == [("OFF", "low"), ("ON", "high")]
-    assert expectations("Map light ASSY OFF →ON", "Less than 1 V →11 to 14 V") == [(None, None)]
+    assert expectations("IG OFF →ON", "1 V or less →10 to 14 V") == [("OFF", "low", {}), ("ON", "high", {})]
+    assert expectations("Map light ASSY OFF →ON", "Less than 1 V →11 to 14 V") == \
+        [("ON", "low", {"map_light": "off"}), ("ON", "high", {"map_light": "on"})]
+    assert expectations("IG ON, brake pedal depressed", "11 to 14 V") == [("ON", "high", {"brake": "pressed"})]
+    assert expectations("With passenger’s door closed →opened", "11 to 14V →Less than 1V") == \
+        [("ON", "high", {"door_rh": "closed"}), ("ON", "low", {"door_rh": "open"})]
+    assert expectations("IG ON, Engine pressure warning light ON →OFF", "1 V or less →10 to 14 V")[0][0] is None
 
 
 def test_ecu_rules_from_the_service_manual(tmp_path):
@@ -614,7 +619,7 @@ def test_ecu_rules_from_the_service_manual(tmp_path):
     assert rules["D48-7"].get("from") == "A33-17" and rules["D48-7"]["drive"]["START"] == "high"
     assert "A33-17" in start.live
     rows = validate(g, options=car, log=lambda *a: None)
-    assert sum(not r["ok"] for r in rows) <= 4 and sum(r["ok"] for r in rows) >= 120
+    assert sum(not r["ok"] for r in rows) <= 6 and sum(r["ok"] for r in rows) >= 140
 
 
 def test_redrawn_elements_listed_once(tmp_path):
@@ -628,3 +633,31 @@ def test_redrawn_elements_listed_once(tmp_path):
     assert "RES:p167-2-1" in ends and not any(x.startswith("RES:p326") for x in ends)
     # alike parts side by side on one page stay two parts (in parallel)
     assert "DIODE:p296-1" in C and "DIODE:p296-2" in C
+
+
+def test_driver_inputs(tmp_path):
+    from wired.build import build
+    from wired.sim import Sim
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
+    ids = {i["id"] for i in g["inputs"]}
+    assert {"brake", "clutch", "gear", "door_lh", "door_rh", "lights", "map_light"} <= ids
+    # the stop light switch: two side-by-side blades, 1-2 open and 4-3 closed as drawn (ganged)
+    sw = g["components"]["A22"]["behavior"]["switches"]
+    assert {"common": "1", "no": ["2"], "nc": []} in sw and {"common": "4", "no": [], "nc": ["3"]} in sw
+    # the noise filter's chokes carry the stop lamp feed: STOP fuse -> A13 4-1 -> switch 2-1 -> A13 2-3
+    assert sorted(map(sorted, g["components"]["A13"]["passes"])) == [["A13-1", "A13-4"], ["A13-2", "A13-3"]]
+    off = Sim(g, state="OFF", options=car).run()
+    brake = Sim(g, state="OFF", options=car, inputs={"brake": "pressed"}).run()
+    assert "H10-1" not in off.live and "H10-1" in brake.live          # centre stop lamp
+    # ECM STP is fed through the closed 4-3 contact with the pedal up and loses it pressed
+    on = Sim(g, state="ON", options=car).run()
+    assert "A33-7" in on.live and "A33-7" not in Sim(g, state="ON", options=car, inputs={"brake": "pressed"}).run().live
+    # reverse lights the back-up lamp; a door opening grounds its courtesy line
+    rev = Sim(g, state="ON", options=car, inputs={"gear": "reverse"}).run()
+    assert any(p in rev.live for p in g["components"]["H2"]["pins"])
+    door = Sim(g, state="OFF", options=car, inputs={"door_lh": "open"}).run()
+    assert "H21-1" in door.gnd
+    # cranking presses the clutch (push start M/T); oil pressure opens its switch once running
+    assert Sim(g, state="START", options=car).run().rel.get("RELAY:ST")
+    assert "C22-1" not in Sim(g, state="RUN", options=car).run().gnd
