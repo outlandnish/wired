@@ -794,6 +794,14 @@ def extract_page(page, pno: int) -> dict:
             for sj, s2 in enumerate(segs):
                 if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP and _may_join(s, s2, p, dots):
                     join(si, sj)
+    # a junction dot on a crossing of two unbroken lines (a lead drawn straight across a busbar) joins them:
+    # the endpoint rule above never sees it because neither line ends there
+    for d in dots:
+        through = [si for si, s in enumerate(segs) if _pt_seg_dist(d, s.a, s.b) <= 2.0]
+        for i in through:
+            for j in through:
+                if i < j and (segs[i].width >= 2) == (segs[j].width >= 2) and _axis(segs[i]) != _axis(segs[j]):
+                    join(i, j)
     # a wire is several overlapping strokes (white spine + colour + stripe edges): join strokes that lie
     # on top of each other even when both ends sit at pins (no free end to join through)
     for si, s1 in enumerate(segs):

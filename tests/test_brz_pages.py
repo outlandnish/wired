@@ -264,3 +264,22 @@ def test_locations(tmp_path):
     assert C["RELAY:ACC1"]["where"][0]["box"] == "Instrument Panel J/B Assembly"   # built into the J/B
     assert C["GND:A1"]["where"][0]["page"] == 46 and C["AC1"]["where"][0]["what"] == "harness joint"
     assert all(c.get("where") for c in C.values() if c["type"] in ("relay", "joint", "junction"))
+
+
+def test_dot_on_crossing_joins(tmp_path):
+    # p52: ETCS's lead from J/B 1D runs straight across the busbar with a junction dot: one net with F/PMP
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    adj = {}
+    for e in g["edges"]:
+        adj.setdefault(e["a"], []).append(e["b"]); adj.setdefault(e["b"], []).append(e["a"])
+    seen, q = {"FUSE:ETCS-1"}, ["FUSE:ETCS-1"]
+    while q:
+        cur = q.pop()
+        n = g["nodes"].get(cur, {})
+        if cur != "FUSE:ETCS-1" and n.get("kind") == "pin" and n.get("ctype") not in ("jb", "joint", "junction"):
+            continue
+        for x in adj.get(cur, []):
+            if x not in seen:
+                seen.add(x); q.append(x)
+    assert {"FUSE:F/PMP-1", "FUSE:EFI(+B)-1", "A76-1"} <= seen
