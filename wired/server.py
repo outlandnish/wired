@@ -79,23 +79,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self.send_error(403)                 # only the viewer itself may write
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0))
-            kind, pin, choice = body["kind"], str(body["pin"]), body.get("choice")
-            if kind != "colour" or not re.fullmatch(r"[\w:./*() +&'\-]{1,120}", pin):
-                raise ValueError
-            cols = [str(c) for c in body.get("colours", [])][:8]
-            if choice is not None and choice != "both" and choice not in cols:
-                raise ValueError
+            kind = body["kind"]
+            if kind == "car":                           # your car's options: {"Cruise Control": true, ...}
+                car = {str(k)[:80]: bool(v) for k, v in dict(body["options"]).items()}
+                if len(car) > 64 or not all(re.fullmatch(r"[\w:./() +&'/\-]{1,80}", k) for k in car):
+                    raise ValueError
+            else:
+                pin, choice = str(body["pin"]), body.get("choice")
+                if kind != "colour" or not re.fullmatch(r"[\w:./*() +&'\-]{1,120}", pin):
+                    raise ValueError
+                cols = [str(c) for c in body.get("colours", [])][:8]
+                if choice is not None and choice != "both" and choice not in cols:
+                    raise ValueError
         except (ValueError, KeyError, TypeError):
             return self.send_error(400)
         from .build import decisions_path, load_decisions
         with self._lock:
             dec = load_decisions(self.pdf_path)
-            col = dec.setdefault("colour", {})
-            if choice is None:
-                col.pop(pin, None)                      # undo
+            if kind == "car":
+                dec["options"] = car
             else:
-                col[pin] = {"choice": choice, "colours": cols, "pages": body.get("pages", {}),
-                            "at": __import__("time").strftime("%Y-%m-%d %H:%M")}
+                col = dec.setdefault("colour", {})
+                if choice is None:
+                    col.pop(pin, None)                      # undo
+                else:
+                    col[pin] = {"choice": choice, "colours": cols, "pages": body.get("pages", {}),
+                                "at": __import__("time").strftime("%Y-%m-%d %H:%M")}
             tmp = decisions_path(self.pdf_path) + ".tmp"
             with open(tmp, "w") as f:
                 json.dump(dec, f, indent=1, sort_keys=True)

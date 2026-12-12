@@ -97,8 +97,10 @@ def find_issues(g):
           if pin.startswith("*") or pin == "E":
               continue                    # internal contacts, unnumbered leads and case grounds have no cavity
           if pin not in f["pins"]:
-              issues["pin not on the connector's face (section K)"].append(
-                  (pid, f"face has {len(f['pins'])} cavities", [a[0] for a in N[pid]["at"]]))
+              from .errata import note_for
+              known = note_for(g, "face", pid)
+              issues["known manual errors (wired/errata.py)" if known else "pin not on the connector's face (section K)"].append(
+                  (pid, known or f"face has {len(f['pins'])} cavities", [a[0] for a in N[pid]["at"]]))
   for nid in N:
       if nid.startswith("?"):
           issues["unresolved pin id"].append((nid, [a[0] for a in N[nid]["at"]]))

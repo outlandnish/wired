@@ -732,3 +732,19 @@ def test_more_body_functions(tmp_path):
     assert "A55-5" not in run("START", wiper="Low").live and "A1-1" in run("ON", washer="On").live
     # front fogs: the FR FOG coil (joined across its drawings) is fed from TAIL: fog needs the tail lights
     assert not run("ON", fog="on").rel.get("RELAY:FR FOG") and run("ON", fog="on", lights="Tail").rel.get("RELAY:FR FOG")
+
+
+def test_known_manual_errors(tmp_path):
+    from wired.build import build
+    from wired.audit import find_issues
+    from wired.validate import validate
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    assert g["publication"] == "G4400BE"
+    iss = find_issues(g)
+    assert not iss.get("pin not on the connector's face (section K)")
+    assert {x[0] for x in iss["known manual errors (wired/errata.py)"]} >= {"D1-3", "a1-9", "a2-4"}
+    ig = next(q for q in g["conflicts"] if q["pin"] == "RELAY:IGS-5")
+    assert "W-R" in ig["note"]                                  # still asked; the note says what to pick
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
+    rows = validate(g, options=car, log=lambda *a: None)
+    assert not any(r["pin"] == "3A-28" and r["page"] == 2955 for r in rows)

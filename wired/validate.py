@@ -14,6 +14,7 @@ import json
 import re
 from collections import Counter, defaultdict
 
+from .errata import service_note
 from .inputs import read_condition
 from .sim import Sim, applies
 
@@ -285,6 +286,9 @@ def validate(graph, options=None, log=print, limit=40):
             if not applies(chk.get("system") or sm.get("system"), options):
                 skipped["section for another variant"] += 1
                 continue
+            if service_note(pid, chk.get("page")):
+                skipped["a table the manual gets wrong (wired/errata.py)"] += 1
+                continue
             for st, cls, ins in expectations(chk.get("cond"), chk.get("value")):
                 if cls is None:
                     skipped["value not checkable (pulse, sensor voltage, resistance)"] += 1
@@ -374,11 +378,13 @@ def main(graph_path, limit=40, options=()):
     if not any(n.get("sm") for n in g["nodes"].values()):
         print("no service manual data in this graph: build with --service <file> first")
         return []
-    opt = {}
+    opt = dict(g.get("car") or {})          # your car, as saved from the viewer; --option overrides it
     for o in options or ():
         k, _, v = o.rpartition("=")
         if k not in (g.get("features") or {}):
             print(f"unknown option {k!r}; known: {', '.join(sorted(g.get('features') or {}))}")
             return []
         opt[k] = v.strip().lower() in ("yes", "y", "true", "1", "on")
+    if opt:
+        print("car: " + ", ".join(f"{k}={'yes' if v else 'no'}" for k, v in sorted(opt.items())))
     return validate(g, options=opt, limit=limit)

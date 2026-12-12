@@ -860,8 +860,10 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     for c in comps.values():
         if c.get("device"):
             c["device"] = [d for d in c["device"] if d in comps]
+    from .errata import publication
     graph = {
         "source": os.path.basename(pdf_path),
+        "publication": publication(doc),
         "built": time.strftime("%Y-%m-%d %H:%M"),
         "page_size": list(doc[first - 1].rect)[2:],
         "nodes": nodes,
@@ -1351,7 +1353,9 @@ def apply_decisions(graph, pdf_path, log=print):
     recolours its wires; "both" records that both are real (two wires, or a bridge). The ones still open are
     listed in graph["conflicts"] for the viewer to ask about."""
     from .audit import find_issues
-    dec = load_decisions(pdf_path).get("colour", {})
+    alld = load_decisions(pdf_path)
+    graph["car"] = alld.get("options", {})          # your car's options, as saved from the viewer
+    dec = alld.get("colour", {})
     recoloured = 0
     for pid, d in dec.items():
         choice = d.get("choice")
@@ -1363,8 +1367,10 @@ def apply_decisions(graph, pdf_path, log=print):
             recoloured += 1
     graph["decided_pins"] = {pid: d.get("choice") for pid, d in dec.items() if d.get("choice")}
     issues = find_issues(graph)
+    from .errata import note_for
     graph["conflicts"] = [
-        {"pin": pid, "colours": cols, "joint": sec.startswith("joint")}
+        dict({"pin": pid, "colours": cols, "joint": sec.startswith("joint")},
+             **({"note": note_for(graph, "colour", pid)} if note_for(graph, "colour", pid) else {}))
         for sec in ("device pin with conflicting wire colours", "joint pin with >2 wire colours")
         for pid, cols in issues.get(sec, [])]
     if dec:

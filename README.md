@@ -10,6 +10,10 @@ should mostly work; see *Adapting to other manuals*.
 ```
 uv sync
 uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on first run, opens the inspector
+
+# optional: the repair (service) manual's ECU terminal tables, for pin meanings, test values and ECU behaviour
+uv run wired servicemanual manuals/2014-subaru-brz-service-manual.pdf -o manuals/BRZ-wiring.service.json
+uv run wired serve manuals/BRZ-wiring.pdf --service manuals/BRZ-wiring.service.json --rebuild
 ```
 
 ## What you get
@@ -59,8 +63,9 @@ uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on firs
     | START | IG1D, IG2D (ACC cut) | SSHUT, MCR, IREL, STA |
     | Running | ACCD, IG1D, IG2D | SSHUT, MCR, IREL (STA dropped once the ECM sees engine speed) |
 
-    Which outputs are on in each mode is the usual Toyota logic, not shown in the EWD; the repair manual's ECU
-    terminal tables would confirm it. Everything downstream follows from the circuit: IGS pulls in off the IG2
+    Which outputs are on in each mode is the usual Toyota logic, not shown in the EWD. Where the repair manual's
+    terminal tables say otherwise, the manual wins: it has the ECM pull IREL low at IG ON and let go at idle, so
+    the INJ relay is on with the ignition and off while running. Everything downstream follows from the circuit: IGS pulls in off the IG2
     fuse, IG1 NO.4 off the 10A HEATER fuse behind IG1 NO.3, and the starter only cranks once the clutch start
     switch (M/T) or P/N (A/T) closes.
   - **Supply class** of every pin, tagged in pin tables: **battery** (live with the car off), **ACC**,
@@ -72,18 +77,22 @@ uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on firs
   - **Buses**: CAN (11 nodes), LIN (Certification ECU ↔ ID Code Box ↔ steering lock; Main Body ECU ↔ power
     window master switch), the immobiliser line, the airbag sensor chain, transponder lines and the TC
     diagnostic line, each listed with which members have power. A device view lists its buses.
-  - **ECU outputs**: ECU decisions aren't modelled, so you trigger them. **ECU outputs → relays** lists the 39
-    ECU pins that switch a relay coil (STA, STAR, SSHUT, FAN1/2, IG1D, IG2D, ACCD, HRLY…). A triggered output
-    switches whichever way completes the coil, sinking it if the far side is live and sourcing it if that side
-    is grounded. Any device pin can also be driven high or low by hand from its inspector.
-    Example: ON → trigger ECM `STA` → close the clutch start switch `A20` → the ST relay pulls in and the
-    starter `B1-1` goes live.
+  - **ECU outputs**: with a service manual loaded, each ECU output follows the manual's own test values per
+    power state (see *Service manual* below); without one, only the power-state outputs above are driven.
+    **ECU outputs → relays** lists the ECU pins that switch a relay coil (STA, STAR, SSHUT, FAN1/2, IG1D, IG2D,
+    ACCD, HRLY…); any device pin can also be driven high or low by hand from its inspector.
+  - **Driver inputs** and **body ECU rules**: see below.
 - Left panel browses pages by system (from the PDF bookmarks). Use `←`/`→` to change page and `/` to search.
 - Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`, and add `&view=schem` to open the schematic.
 
 **CLI**
 ```
-wired build  manual.pdf -o out          # out/graph.json, out/edges.csv, out/components.csv
+wired build  manual.pdf -o out [--service file]   # out/graph.json, out/edges.csv, out/components.csv
+wired servicemanual repair.pdf -o file  # ECU terminal tables and terminology from a repair manual
+wired validate out/graph.json           # the simulation against the repair manual's test values
+wired coverage manual.pdf --graph out/graph.json  # everything drawn is in the graph
+wired audit  out/graph.json             # cross-page checks (colours, faces, known manual errors)
+wired diff   old.json new.json          # connections lost / gained between two builds
 wired query  out/graph.json RELAY:HORN  # every pin of a component and where it goes
 wired query  out/graph.json A49-2       # one circuit: colors, pass-throughs, destinations, pages
 wired debug  manual.pdf 302             # page302_debug.png with the extraction drawn on top
@@ -125,6 +134,56 @@ coordinates.
 | `features` | option features and the values seen, e.g. `"Automatic transmission (A/T)": [false, true]` |
 
 `edges.csv` and `components.csv` hold the same data for spreadsheets or loading into networkx, Neo4j or Gephi.
+
+## Service manual (optional)
+
+`wired servicemanual <repair manual.pdf> [-o file]` reads the ECU terminal tables ("ECM terminal arrangement",
+"TERMINALS OF ECU") and the terminology list into a small JSON file. Pass it to `build` / `serve` with
+`--service` (or keep it next to the wiring diagram as `<manual>.service.json`). One repair manual per file: a
+2014 manual matches a 2013 car; the 2017 refresh changed some electronics, so build its own.
+
+- **Pin meanings**: each ECU pin gets the manual's symbol, description and input/output, and its test values
+  ("IG ON → 10 to 13 V"), shown in the inspector. Pins with no name in the diagram get the manual's symbol;
+  names that differ are listed (`graph["name_differences"]`, e.g. the manual swaps the ECM's FAN1 and FAN2).
+- **ECU rules** (`ecu_rules`): a pin the manual reads as grounded "Always" is grounded inside its unit; an
+  output it reads high or low per power state is driven that way (sourced if nothing in the wiring feeds it,
+  sunk if the wiring pulls it up; a relay-coil output picks whichever completes its coil). Supplies (+B, BATT,
+  IG, IGSW, +BM) stay inputs, and an input the manual reads drives the output at the other end of its wire.
+
+## Checking the model against the manual
+
+`wired validate [out/graph.json] [--option "Name=yes|no"]` turns every terminal test row the simulator can
+express into an expectation and simulates it: "IG ON → A33-27 10 to 13 V", "IG ON, brake pedal depressed →
+11 to 14 V", "driver's door closed → opened → 11 to 14 V → less than 1 V". It reports how many agree, sorts
+disagreements into ones worth a look and ones the model can't express (an ECU's own logic), and counts what it
+couldn't check (pulses, sensor voltages, conditions it can't set). Rows the ECU rules themselves come from
+aren't counted. With the BRZ's M/T + push-start options: 142 of 143 checkable values agree.
+
+**Your car**: the Vehicle options panel's **save as my car** stores your options in the decisions file; the
+build, the viewer and `wired validate` use them by default.
+
+## Driver inputs and body ECU rules
+
+`wired/inputs.py` ties what you'd do from the seat to the diagram's switches: brake, clutch, gear, doors, light
+switch and beam, dash light dimmer, map light, wipers and washer, seat heaters, turn signal, hazards, horn, front
+fog, rear defogger, trunk opener and a door lock request. Cranking presses the clutch and brake; running opens
+the oil pressure switch. The viewer shows them under **Driver inputs**; `wired validate` reads conditions into
+them.
+
+`wired/logic.py` holds what the body ECU (and the flasher) does with those switches: TAIL / HEAD / high beam /
+flash → TAIL, H-LP and DIM relays; a door open → courtesy and room lights; turn / hazard → the flasher's lamp
+lines; fog, rear defogger and lock requests → their relays; the WIPER relay (whose coil the diagram never draws)
+on with the ignition. **These are assumed** (usual Toyota/Subaru behaviour, marked `"source": "assumed"`):
+neither the wiring diagram nor the repair manual's tables state them. Timing (blinking, lock pulses, the
+defogger timer) isn't modelled: a request holds its relay on.
+
+## Known manual errors
+
+`wired/errata.py` records mistakes in the manuals themselves, with the evidence: the IGS relay pin 5 wire
+(W-B on p53, W-R on p63, p118 and in the 2018 manual: still asked in the viewer, with that note), connectors
+D1, a1 and a2 drawn in section K with fewer cavities than are wired (the 2018 manual shows 4, 9 and 4), and the
+repair manual's interior lighting table (p2955) that swaps the door switch pins. `wired audit` lists them as
+known errors and `wired validate` sets those rows aside.
 
 ## Switches, relays and power states
 
@@ -172,9 +231,8 @@ marker on the part.
 
 Section K (Connector List) is parsed into each connector's cavity layout and housing colour (`wired/connectors.py`).
 The inspector draws the face with wired cavities tinted and the selected pin highlighted; click a cavity to jump
-to that pin. The build also checks every drawn pin against its face: 1,563 match, and 11 don't. Those 11 are places
-where the circuit pages and section K themselves disagree (`D1` Option Connector, `a1`/`a2` Stereo Jack Adapter),
-so they're listed by `wired audit` to check on the car.
+to that pin. The build also checks every drawn pin against its face: 1,563 match, and 11 don't. Those 11 are
+section K drawing errors (`D1` Option Connector, `a1`/`a2` Stereo Jack Adapter), recorded in `wired/errata.py`.
 
 ## Power distribution (section J)
 
@@ -185,7 +243,10 @@ so they're listed by `wired audit` to check on the car.
   system pair is found on that system's pages (234 of 234). The rest start at the fusible links (140A ALT / 80A
   MAIN, which sit inside the fusible link block) or at relays no circuit page draws.
 - **Unnumbered leads.** Fuses and relays drawn inside a J/B without pin numbers get leads named by side
-  (`RELAY:IG1 NO.1-*R1`), so their contacts and coil still connect and get relay behaviour.
+  (`RELAY:IG1 NO.1-*p57R1`), so their contacts and coil still connect. A relay drawn that way on several pages
+  has each page's coil, common and contact leads joined to the pins of the drawing its behaviour came from.
+- **Fusible links** drawn inside the link block (140A ALT, 80A MAIN) are fuses of their own between the battery
+  and A75-1 / A76-1.
 
 ## Cross-references and shields
 
@@ -214,13 +275,16 @@ Pages checked against the drawings: 53, 54, 66, 75, 94, 99–101, 105, 106, 109,
   in different colours and to different places. Buses only count devices whose own pin is a named bus line, so
   the rear speed sensor reached through it isn't listed on CAN; the connection itself stays in the graph.
 - **Option tags** are read from labels next to wires. A few variant drawings aren't labeled on every page
-  (for example the ECU-B fuse's TPWS variant, or `D5-22`, labeled `ACC(∗2) KSW(∗3)`), so `wired audit` still
-  lists 3 pins whose wire colors differ between pages. All three are real variants.
+  (for example the ECU-B fuse's TPWS variant, or `D5-22`, labeled `ACC(∗2) KSW(∗3)`); these are recognised as
+  variants or separate wires. The one colour conflict `wired audit` still lists is the IGS relay's manual error.
 - **Grounds are one big net.** The ground junction connectors really do tie many ground wires together,
   so tracing a ground pin reaches most of the car. That's correct, but noisy.
-- **Inside devices:** relays (coil vs contacts), switches with blades, position tables and diodes are modelled;
-  resistors, potentiometers and other internal symbols aren't yet, so a device's internal circuit otherwise
-  doesn't conduct.
+- **Inside devices:** relays (coil vs contacts), switches with blades, position tables, diodes, resistors,
+  bulbs and chokes (the stop lamp noise filter) are modelled. Two-pin loads (valves, heaters, motors, lamps)
+  pass a feed through to whatever switches their other side. A part drawn again on another page (the meter's
+  turn resistors on p167 and p326) is one part.
+- **Spare outputs:** two fuse outputs (D-OP, H-LP WASHER) are drawn as stubs to nowhere; `wired coverage` lists
+  them apart from gaps.
 
 `wired coverage manual.pdf` checks that everything drawn is in the graph: harness strokes that ended up in no
 wire, pin labels with no wire on their page, loose ends, then graph-wide pins with no wire, page-edge stubs that
@@ -249,7 +313,15 @@ wired/
   extract.py     per-page vector → netlist
   build.py       stitch pages, parse legends, write graph.json + CSVs
   graphquery.py  circuit tracing + `wired query`
-  server.py      local HTTP server (renders PDF pages on demand)
+  server.py      local HTTP server (renders PDF pages on demand, saves your answers)
+  behavior.py    relay / switch / position-table reading
+  servicemanual.py  repair manual terminal tables -> <manual>.service.json
+  sim.py         the power simulation (same rules as the viewer's)
+  validate.py    ECU rules from the repair manual; checks against its test values
+  inputs.py      driver inputs -> switch settings
+  logic.py       body ECU / flasher rules (assumed)
+  errata.py      known mistakes in the manuals
+  audit.py, coverage.py, diff.py   checks
   debug.py       overlay renderer
   static/        inspector UI (index.html, bundled d3)
 tests/           regression tests on hand-checked BRZ pages
