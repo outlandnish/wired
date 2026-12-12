@@ -32,6 +32,7 @@ def _seg_dist(p, a, b):
 
 
 def _page(page, pno):
+    edge_l, edge_r = page.rect.width * 60 / 595.0, page.rect.width * 540 / 595.0   # stubs leaving the chart
     rects, lines = [], []
     for g in page.get_drawings():
         if not g.get("color") or "s" not in g["type"]:
@@ -122,10 +123,10 @@ def _page(page, pno):
             elif left:
                 sinks.append(n)
         xs = [p[0] for p in pts]
-        if max(xs) > 540:
-            stubs.append(("out", [p[1] for p in pts if p[0] > 540][0], srcs, sinks))
-        if min(xs) < 60:
-            stubs.append(("in", [p[1] for p in pts if p[0] < 60][0], srcs, sinks))
+        if max(xs) > edge_r:
+            stubs.append(("out", [p[1] for p in pts if p[0] > edge_r][0], srcs, sinks))
+        if min(xs) < edge_l:
+            stubs.append(("in", [p[1] for p in pts if p[0] < edge_l][0], srcs, sinks))
         for s in srcs:
             for k in sinks:
                 # option tag sitting on this branch, just before the child box

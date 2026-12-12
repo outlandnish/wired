@@ -128,6 +128,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     last = last or circuits_end - 1
 
     pages, legends = {}, defaultdict(dict)
+    from .extract import calibrate_palette
+    calibrate_palette(doc, range(first, last + 1, 3), log)
     for pn in range(first, last + 1):
         page = doc[pn - 1]
         txt = page.get_text()

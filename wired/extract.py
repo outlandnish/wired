@@ -21,7 +21,22 @@ BLUE_FILL = (0.78, 0.92, 0.99)        # component bodies
 GRAY_FILL = (0.82, 0.83, 0.83)        # junction blocks / J/B connectors
 WIRE_MIN_WIDTH = 0.8                  # 0.85 = internal leads / J/B busbars, 5.1 = harness wires
 SNAP = 2.0                            # endpoint coincidence tolerance (pt)
-EDGE_LEFT, EDGE_RIGHT = 48.0, 548.0   # wires ending beyond these continue on facing page
+
+
+class Margins:
+    """Page-edge bands as fractions of the page width (measured on this manual's 595 pt A4 pages; another
+    page size gets the same bands scaled). Set per page by extract_page."""
+    BANDS = {"wire": (48.0, 548.0),   # a harness wire ending outside these continues on the facing page
+             "lead": (47.0, 545.0),   # a thin lead / busbar likewise (it must run right to the border)
+             "near": (60.0, 535.0)}   # "near the edge": a body's cut line, an open-ended internal block
+
+    def __init__(self, width=595.0):
+        for k, (l, r) in self.BANDS.items():
+            setattr(self, k + "_l", width * l / 595.0)
+            setattr(self, k + "_r", width * r / 595.0)
+
+
+M = Margins()
 
 COLOR_CODES = {"B", "W", "R", "G", "L", "Y", "BR", "LG", "GR", "O", "P", "SB", "V",
                "BE", "LA", "PU", "DG", "DL", "T"}
@@ -90,6 +105,36 @@ STROKE_RGB = {"B": (0.14, 0.12, 0.13), "BE": (0.74, 0.66, 0.58), "BR": (0.66, 0.
               "GR": (0.58, 0.59, 0.6), "L": (0.0, 0.68, 0.94), "LG": (0.51, 0.79, 0.61), "O": (0.97, 0.58, 0.11),
               "P": (0.95, 0.53, 0.72), "R": (0.93, 0.11, 0.14), "SB": (0.55, 0.85, 0.97), "V": (0.44, 0.17, 0.57),
               "Y": (1.0, 0.87, 0.0), "W": (1.0, 1.0, 1.0)}
+
+
+def calibrate_palette(doc, pages, log=None):
+    """Measure each colour code's stroke colour from the manual itself: for plain one-colour labels ("R",
+    "LG"), the colour of the wire stroke the label sits beside. Codes seen too rarely keep the defaults."""
+    from collections import Counter as _C
+    seen = defaultdict(_C)
+    for pno in pages:
+        page = doc[pno - 1]
+        strokes = [st for st in geometry(page).strokes if st.kind == "l" and st.color is not None and st.width >= 2]
+        for l in read_wire_labels(page):
+            c = l["color"]
+            if not c or "-" in c:
+                continue
+            near = [(_pt_seg_dist(l["c"], st.a, st.b), st) for st in strokes
+                    if c == "W" or st.color != (1.0, 1.0, 1.0)]          # white casings sit under every wire
+            near = [x for x in near if x[0] < 9.0]
+            if near:
+                st = min(near, key=lambda x: x[0])[1]
+                seen[c][tuple(round(v, 2) for v in st.color)] += 1
+    changed = []
+    for c, cnt in seen.items():
+        rgb, n = cnt.most_common(1)[0]
+        if n >= 5 and n >= 0.6 * sum(cnt.values()):
+            if c not in STROKE_RGB or STROKE_RGB[c] != rgb:
+                changed.append(c)
+            STROKE_RGB[c] = rgb
+    if log and changed:
+        log(f"stroke colours measured for: {', '.join(sorted(changed))}")
+    return dict(STROKE_RGB)
 
 
 def stroke_code(rgb):
@@ -255,13 +300,16 @@ def read_geometry(page):
                 and 12 <= sh.size[0] <= 420 and 12 <= sh.size[1] <= 600
                 and not any(abs(sh.bbox[0] - b[0]) < 1 and abs(sh.bbox[1] - b[1]) < 1 and abs(sh.bbox[2] - b[2]) < 1
                             for b in blue)]
+    # the page's harness wire width (5.1 pt here): the outline-pair rules below are scaled to it
+    thick_w = sorted(st.width for st in geo.strokes if st.kind == "l" and st.color is not None and st.width >= 2)
+    hw = thick_w[len(thick_w) // 2] if thick_w else 5.128
     for st in geo.strokes:
         if st.kind != "l" or st.color is None:
             continue
         a, b, w, col = st.a, st.b, st.width, st.color
         if 0.2 <= w < 0.5 and max(col) < 0.35 and not st.dashed:
             hair.append((a, b, 0))
-        elif 1.3 <= w < 1.6 and max(col) < 0.35 and not st.dashed:
+        elif 0.25 * hw <= w < 0.31 * hw and max(col) < 0.35 and not st.dashed:
             hair.append((a, b, 1))            # a black wire's two edge strokes around its white stripe
         if w < WIRE_MIN_WIDTH:
             continue
@@ -299,7 +347,7 @@ def read_geometry(page):
             if ux * vx + uy * vy < 0:
                 a2, b2 = b2, a2                             # same orientation
             perp = abs((a2[0] - a1[0]) * uy - (a2[1] - a1[1]) * ux)
-            if not ((3.5 <= perp <= 6.5) if k1 == 0 else (2.5 <= perp <= 4.0)):
+            if not ((0.68 * hw <= perp <= 1.27 * hw) if k1 == 0 else (0.49 * hw <= perp <= 0.78 * hw)):
                 continue
             t = lambda q: (q[0] - a1[0]) * ux + (q[1] - a1[1]) * uy
             lo, hi = max(0, min(t(a2), t(b2))), min(L1, max(t(a2), t(b2)))
@@ -335,10 +383,10 @@ def read_geometry(page):
                 continue                                  # a closed box
             if cl is None and cr is None:
                 # open at both ends: a block spanning the whole page, recognised by its name inside it
-                if not (x0 < 60 and x1 > 535 and any(x0 < t.c[0] < x1 and ya < t.c[1] < yb and len(t.text) >= 3
+                if not (x0 < M.near_l and x1 > M.near_r and any(x0 < t.c[0] < x1 and ya < t.c[1] < yb and len(t.text) >= 3
                                                      and not is_color_label(t.text) for t in page_texts)):
                     continue
-            elif not (x0 < 60 if cl is None else x1 > 535):
+            elif not (x0 < M.near_l if cl is None else x1 > M.near_r):
                 continue                                  # the open end must face the page break
             cut_lines |= {id(h1), id(h2)} | {id(c) for c in (cl, cr) if c is not None}
             outlined.append((x0, ya, x1, yb))
@@ -494,16 +542,18 @@ def page_title(texts):
 
 # ---------------------------------------------------------------- main extraction
 def extract_page(page, pno: int) -> dict:
+    global M
+    M = Margins(page.rect.width)
     texts = read_texts(page)
     segs, blue, gray, octagons, dots = read_geometry(page)
     dashed_strokes = [(st.a, st.b) for st in geometry(page).strokes if st.dashed and st.kind == "l"]
     cut_curves = [(st.a, st.b) for st in geometry(page).strokes          # the wavy cut, flattened
-                  if st.kind == "c" and (min(st.a[0], st.b[0]) < 60 or max(st.a[0], st.b[0]) > 535)]
+                  if st.kind == "c" and (min(st.a[0], st.b[0]) < M.near_l or max(st.a[0], st.b[0]) > M.near_r)]
 
     def _at_cut(q):
         """On the wavy line where a device body is cut by the page break (not a "{" continuation brace:
         that end lies outside any body)."""
-        return (q[0] < 60 or q[0] > 535) and _inside_any(q, blue, pad=3.0) \
+        return (q[0] < M.near_l or q[0] > M.near_r) and _inside_any(q, blue, pad=3.0) \
             and any(_pt_seg_dist(q, a, b) < 2.5 for a, b in cut_curves)
 
     def _is_dashed(sg):
@@ -999,7 +1049,7 @@ def extract_page(page, pno: int) -> dict:
             return False
         if any(_dist(p, c) <= 10.0 for c in passthru) or any(_rect_dist(p, o) <= 4.5 for o in pass_rects):
             return False
-        if _inside_any(p, [b["rect"] for b in boxes], pad=1.5) and 47 < p[0] < 545 and not _at_cut(p):
+        if _inside_any(p, [b["rect"] for b in boxes], pad=1.5) and M.lead_l < p[0] < M.lead_r and not _at_cut(p):
             return False          # lead disappearing into a component body (a body cut by the page edge continues)
         for sj, s2 in enumerate(segs):
             if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP:
@@ -1287,7 +1337,8 @@ def extract_page(page, pno: int) -> dict:
                     continue
                 # harness wires leave the page past the edge margins; thin J/B busbar leads run right to the
                 # page border (a relay's supply lead continuing from the facing page)
-                if ((p[0] <= EDGE_LEFT or p[0] >= EDGE_RIGHT) and thick >= 2) or (real_border and (p[0] <= 47 or p[0] >= 545 or _at_cut(p))):
+                if ((p[0] <= M.wire_l or p[0] >= M.wire_r) and thick >= 2) or \
+                        (real_border and (p[0] <= M.lead_l or p[0] >= M.lead_r or _at_cut(p))):
                     side = "L" if p[0] < 300 else "R"
                     terminals.append(Terminal(f"p{pno}:{side}{round(p[1])}", "offpage", p,
                                               extra={"side": side, "y": round(p[1], 1),
