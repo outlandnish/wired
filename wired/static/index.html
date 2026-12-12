@@ -1306,6 +1306,15 @@ function selectDevice(name) {
     <div>pages</div><div>${pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>
     ${(G.buses || []).filter(bs => bs.devices.includes(name)).length ? `<div>buses</div><div>${(G.buses || []).filter(bs => bs.devices.includes(name)).map(bs =>
       `${esc(bs.name)} <span class="sub">(${esc(bs.devices.filter(d => d !== name).slice(0, 3).join(", "))}${bs.devices.length > 4 ? "…" : ""})</span>`).join("<br>")}</div>` : ""}</div></div>`;
+  // its own inner elements (LEDs, resistors, lamps, internal blocks), named "... in <device>"
+  const inner = Object.values(G.components).filter(c => isInner(c) && (c.name || "").endsWith(" in " + name))
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", undefined, { numeric: true }));
+  const byName = {};                    // one row per inner part; the same LED drawn on several pages is one part
+  for (const c of inner) (byName[c.name.slice(0, -(" in " + name).length)] ||= []).push(c);
+  const rows = Object.entries(byName);
+  if (rows.length) h += `<details class="inner"><summary class="h">Inside <span class="sub">(${rows.length})</span></summary>${
+    rows.map(([n, cs]) => `<div class="item"><span class="sub" style="color:var(--ink)">${esc(n)}</span>
+      <span class="sub">${cs.map(c => `<span class="link" data-comp="${esc(c.id)}">p${esc(String(c.pages[0]))}</span>`).join(" ")}</span></div>`).join("")}</details>`;
   for (const id of codes) {
     const c = G.components[id];
     for (const p of c.pins) net(p).edges.forEach(e => hlEdges.add(e));
@@ -1321,11 +1330,13 @@ function selectDevice(name) {
   else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
 }
 
+/* a device's own inner element (an LED, resistor, lamp, internal block): listed with its device, not as a part */
+function isInner(c) { return /^(DIODE|RES|LAMP):/.test(c.id) || / in .+/.test(c.id) || /^Unlabelled block/.test(c.id); }
 /* parts drawn on a set of pages: devices (name -> its connectors on those pages) and fuses / relays */
 function partsOnPages(ps) {
   const on = new Set(ps), devs = {}, fr = [];
   for (const c of Object.values(G.components)) {
-    if (!c.pages || !c.pages.some(p => on.has(p)) || c.id.startsWith("DIODE:")) continue;
+    if (!c.pages || !c.pages.some(p => on.has(p)) || isInner(c)) continue;
     if (c.type === "part" || c.type === "junction") (devs[c.name || c.id] ||= []).push(c.id);
     else if (c.type === "fuse" || c.type === "relay") fr.push(c.id);
   }
@@ -1343,9 +1354,10 @@ function renderSystems() {
       <div class="tree">${names.map(n => {
         const codes = devs[n].sort(byNum);
         return `<details class="dev"><summary><span class="link" data-dev="${esc(n)}">${esc(n)}</span>
-          <span class="sub">${codes.length > 1 ? codes.length + " connectors" : esc(codes[0])}</span></summary>${
-          codes.map(id => `<div class="item conn" data-comp="${esc(id)}"><span class="code">${esc(id)}</span><span class="sub">${
-            G.components[id].pins.length} pins</span></div>`).join("")}</details>`;
+          <span class="sub">${esc(codes.join(", "))}</span></summary>${
+          codes.map(id => { const c = G.components[id];
+            return `<div class="item conn" data-comp="${esc(id)}"><span class="code">${esc(id)}</span><span class="sub">${
+              c.pins.length} pins${c.face && c.face.color ? " · " + esc(c.face.color) : ""}</span></div>`; }).join("")}</details>`;
       }).join("")}${fr.length ? `<details class="dev"><summary>Fuses &amp; relays <span class="sub">${fr.length}</span></summary>${
         fr.sort(byNum).map(id => `<div class="item conn" data-comp="${esc(id)}"><span class="code">${esc(id.replace(/^(FUSE|RELAY):/, ""))}</span><span class="sub">${
           G.components[id].type}</span></div>`).join("")}</details>` : ""}</div></details>`;
