@@ -852,6 +852,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "buses": buses,
     }
     os.makedirs(out_dir, exist_ok=True)
+    apply_decisions(graph, pdf_path, log)
     with open(os.path.join(out_dir, "graph.json"), "w") as f:
         json.dump(graph, f, separators=(",", ":"))
     with open(os.path.join(out_dir, "edges.csv"), "w", newline="") as f:
@@ -1085,6 +1086,65 @@ def split_same_name_fuses(pages, log):
                              json.dumps(pages[pn])).replace(f'"{c}"', f'"{c} {rt}"')
                 pages[pn] = json.loads(txt)
         log(f"fuse {c} drawn with ratings {sorted(rts)}: split by rating")
+
+
+def decisions_path(pdf_path):
+    """Your answers to questions the manual can't settle, kept next to the manual (one file per manual)."""
+    return os.path.splitext(pdf_path)[0] + ".decisions.json"
+
+
+def load_decisions(pdf_path):
+    try:
+        with open(decisions_path(pdf_path)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def wire_run(graph, pid, colours):
+    """The edges of a wire drawn in one of `colours` leaving pin `pid`: followed through splices, hubs and page
+    edges (not through devices), so a colour answer recolours the whole wire, e.g. both ends of a relay feed."""
+    by = defaultdict(list)
+    for e in graph["edges"]:
+        if e["kind"] == "wire":
+            by[e["a"]].append(e); by[e["b"]].append(e)
+    out, seen, st = [], {pid}, [pid]
+    while st:
+        n = st.pop()
+        for e in by[n]:
+            if e["color"] not in colours or any(e is x for x in out):
+                continue
+            out.append(e)
+            m = e["b"] if e["a"] == n else e["a"]
+            if m not in seen and graph["nodes"].get(m, {}).get("kind") != "pin":
+                seen.add(m); st.append(m)
+    return out
+
+
+def apply_decisions(graph, pdf_path, log=print):
+    """Wire colour conflicts: a pin drawn with different colours on different pages. Your choice of colour
+    recolours its wires; "both" records that both are real (two wires, or a bridge). The ones still open are
+    listed in graph["conflicts"] for the viewer to ask about."""
+    from .audit import find_issues
+    dec = load_decisions(pdf_path).get("colour", {})
+    recoloured = 0
+    for pid, d in dec.items():
+        choice = d.get("choice")
+        if not choice or choice == "both":
+            continue
+        others = set(d.get("colours", [])) - {choice}
+        for e in wire_run(graph, pid, others):
+            e["color_drawn"], e["color"] = e["color"], choice
+            recoloured += 1
+    graph["decided_pins"] = {pid: d.get("choice") for pid, d in dec.items() if d.get("choice")}
+    issues = find_issues(graph)
+    graph["conflicts"] = [
+        {"pin": pid, "colours": cols, "joint": sec.startswith("joint")}
+        for sec in ("device pin with conflicting wire colours", "joint pin with >2 wire colours")
+        for pid, cols in issues.get(sec, [])]
+    if dec:
+        log(f"decisions: {len(dec)} colour answers applied ({recoloured} wires recoloured); "
+            f"{len(graph['conflicts'])} colour questions open")
 
 
 def clean_name(n):

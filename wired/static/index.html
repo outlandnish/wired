@@ -162,6 +162,13 @@
   .link:hover { text-decoration: underline; }
   .empty { color: var(--muted); padding: 20px 14px; }
   .warn { color: var(--accent); font-size: 12px; padding: 4px 14px; }
+.card.q { border-left: 3px solid #d9822b; }
+.card.q.done { border-left-color: var(--muted); }
+.qrow { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.qrow .nav { margin-left: auto; }
+.qn { background: #d9822b; color: #fff; border-radius: 8px; padding: 0 5px; font-size: 11px; }
+#toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #222; color: #fff;
+  padding: 7px 12px; border-radius: 6px; font-size: 13px; opacity: 0; transition: opacity .3s; pointer-events: none; z-index: 50; }
 </style>
 </head>
 <body>
@@ -637,6 +644,94 @@ $("#ov").addEventListener("click", ev => {
 });
 
 // ------------------------------------------------------------------ inspector
+/* Questions the manual can't settle: a pin drawn with a different wire colour on different pages. You pick the
+   right colour, or say both are real (two wires, or a bridge); the answer is saved next to the manual and the
+   next build applies it. */
+/* "FUSE:AM2 NO.1-2" is pin 2 of fuse AM2 NO.1, not NO.1 and NO.2: fuses and relays read "AM2 NO.1 · pin 2" */
+function pinLabel(id) {
+  const m = /^(FUSE|RELAY):(.+)-([^-]+)$/.exec(id || "");
+  if (!m) return esc(id);
+  const pin = m[3].startsWith("*") ? "lead" : `pin ${esc(m[3])}`;
+  return `${esc(m[2])} <span class="sub">${m[1] === "FUSE" ? "fuse" : "relay"} · ${pin}</span>`;
+}
+const ANSWERED = {};
+function conflictOf(nid) { return (G.conflicts || []).find(q => q.pin === nid); }
+function questionHTML(nid) {
+  const q = conflictOf(nid), d = (G.decided_pins || {})[nid];
+  if (!q && !d) return "";
+  if (!q) return `<div class="card q done">Wire colour: you chose <b>${d === "both" ? "both are real" : esc(d)}</b>
+    · <span class="link" data-undo="${esc(nid)}">undo</span></div>`;
+  const cols = Object.entries(q.colours);
+  return `<div class="card q"><b>Which wire colour is right?</b>
+    <div class="sub">The manual draws this ${q.joint ? "joint" : "pin"} with different colours on different pages.</div>
+    ${cols.map(([c, ps]) => `<div class="qrow">${chip(c)} <span class="sub">p. ${ps.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</span>
+      <button class="nav" data-choose="${esc(c)}">use ${esc(c)}</button></div>`).join("")}
+    <div class="qrow"><button class="nav" data-choose="both">both are real</button>
+      <span class="sub">two wires on this ${q.joint ? "joint" : "pin"}, or a bridge</span></div></div>`;
+}
+async function decide(nid, choice) {
+  const q = conflictOf(nid);
+  const body = { kind: "colour", pin: nid, choice, colours: q ? Object.keys(q.colours) : [], pages: q ? q.colours : {} };
+  let r;
+  try { r = await fetch("/decide", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  catch (e) { r = null; }
+  if (!r || !r.ok) { alertLine("Couldn't save the answer (is the viewer running from wired serve?)"); return; }
+  const f = (await r.json()).file;
+  G.decided_pins = G.decided_pins || {};
+  if (choice === null) {
+    delete G.decided_pins[nid];
+    for (const x of (ANSWERED[nid] || [])) if (!conflictOf(x.pin)) (G.conflicts ||= []).push(x);   // ask again
+    alertLine(`Answer removed from ${f}; the drawn colours return at the next build.`);
+  } else {
+    G.decided_pins[nid] = choice;
+    if (choice !== "both" && q) {                // apply now to the whole drawn wire; the next build does it from the file
+      const others = new Set(Object.keys(q.colours).filter(c => c !== choice));
+      for (const e of wireRun(nid, others)) { e.color_drawn = e.color; e.color = choice; }
+    }
+    ANSWERED[nid] = (G.conflicts || []).filter(x => x.pin === nid || sameWireSettled(x));
+    G.conflicts = (G.conflicts || []).filter(x => !ANSWERED[nid].includes(x));
+    alertLine(`Saved to ${f}.`);
+  }
+  selectPin(nid, true);
+  if (leftTab === "questions") renderLeft();
+}
+function wireRun(pid, colours) {
+  const out = new Set(), seen = new Set([pid]), st = [pid];
+  while (st.length) {
+    const n = st.pop();
+    for (const [, ei] of (adj[n] || [])) {
+      const e = G.edges[ei];
+      if (e.kind !== "wire" || !colours.has(e.color) || out.has(e)) continue;
+      out.add(e);
+      const m = e.a === n ? e.b : e.a;
+      if (!seen.has(m) && (G.nodes[m] || {}).kind !== "pin") { seen.add(m); st.push(m); }
+    }
+  }
+  return out;
+}
+function sameWireSettled(q) {                 // the other end of a wire just answered no longer disagrees
+  const cols = new Set();
+  for (const [, ei] of (adj[q.pin] || [])) { const e = G.edges[ei]; if (e.kind === "wire" && e.color) cols.add(e.color); }
+  return cols.size < 2;
+}
+function alertLine(t) {
+  let el = $("#toast");
+  if (!el) { el = document.createElement("div"); el.id = "toast"; document.body.appendChild(el); }
+  el.textContent = t; el.style.opacity = 1;
+  clearTimeout(el._t); el._t = setTimeout(() => el.style.opacity = 0, 3500);
+}
+function renderQuestions() {
+  const qs = G.conflicts || [], done = Object.entries(G.decided_pins || {});
+  let h = tabsHTML() + `<div class="card sub">Places where the manual disagrees with itself. Pick the right wire colour, or say both are real; answers are saved next to the manual.</div>`;
+  h += `<div class="h">Open (${qs.length})</div>` + (qs.length ? qs.map(q => `<div class="item" data-pin="${esc(q.pin)}"><span class="code">${pinLabel(q.pin)}</span>
+    <span class="sub">${Object.keys(q.colours).map(chip).join(" ")}</span></div>`).join("") : `<div class="card sub">Nothing to answer.</div>`);
+  if (done.length) h += `<details><summary>Answered <span class="sub">(${done.length})</span></summary>${done.map(([p, c]) =>
+    `<div class="item" data-pin="${esc(p)}"><span class="code">${pinLabel(p)}</span><span class="sub">${c === "both" ? "both are real" : chip(c)}</span></div>`).join("")}</details>`;
+  $("#left").innerHTML = h;
+  bindTabs();
+  $("#left").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
+}
+
 function selectPin(nid, stay) {
   const n = G.nodes[nid]; if (!n) return;
   INSP = { pin: nid };
@@ -648,7 +743,7 @@ function selectPin(nid, stay) {
   // connections that only exist in variants the vehicle options rule out: listed greyed, not dropped
   const rAll = net(nid, true), shown = new Set(r.ends);
   const otherEnds = rAll.ends.filter(e => !shown.has(e) && (G.nodes[e] || {}).kind !== "shield").sort();
-  let h = `<div class="card"><h2>${esc(nid)}</h2>
+  let h = questionHTML(nid) + `<div class="card"><h2>${pinLabel(nid)}</h2>
     <div class="name">${esc(c ? c.name : "")} ${c ? `<span class="tag">${TYPE_LABEL[c.type]||c.type}</span>` : ""}</div>
     <div class="kv"><div>wire</div><div>${colorsOf(r.edges).map(chip).join(" ") || "—"}</div>
     ${c && c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
@@ -669,13 +764,13 @@ function selectPin(nid, stay) {
       continue;
     }
     if (en.kind === "shield") continue;
-    h += `<tr class="click" data-pin="${esc(e)}"><td class="code">${esc(e)}</td><td>${esc(ec ? ec.name : "")}</td></tr>`;
+    h += `<tr class="click" data-pin="${esc(e)}"><td class="code">${pinLabel(e)}</td><td>${esc(ec ? ec.name : "")}</td></tr>`;
   }
   if (otherEnds.length) {
     const tag = esc(variantsOf([...rAll.edges].filter(ei => !edgeOK(ei)))) || "other variant";
     for (const e of otherEnds) {
       const ec = comp(e);
-      h += `<tr class="click dim" data-pin="${esc(e)}" title="hidden by vehicle options"><td class="code">${esc(e)}</td><td>${esc(ec ? ec.name : "")} <span class="sub">${tag} only</span></td></tr>`;
+      h += `<tr class="click dim" data-pin="${esc(e)}" title="hidden by vehicle options"><td class="code">${pinLabel(e)}</td><td>${esc(ec ? ec.name : "")} <span class="sub">${tag} only</span></td></tr>`;
     }
   }
   h += "</table>";
@@ -735,6 +830,8 @@ function bindInsp() {
   $("#insp").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
   $("#insp").querySelectorAll("[data-page]").forEach(e => e.onclick = () => showPage(+e.dataset.page));
   $("#insp").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
+  $("#insp").querySelectorAll("[data-choose]").forEach(b => b.onclick = () => decide(INSP.pin, b.dataset.choose));
+  $("#insp").querySelectorAll("[data-undo]").forEach(b => b.onclick = () => decide(b.dataset.undo, null));
 }
 
 function segCtl(key, opts, cur) {
@@ -1089,12 +1186,13 @@ let leftTab = "systems";
 function tabsHTML() {
   return `<div class="tabs"><button data-tab="systems" class="${leftTab === "systems" ? "on" : ""}">Systems</button>
     <button data-tab="parts" class="${leftTab === "parts" ? "on" : ""}">Parts</button>
-    <button data-tab="power" class="${leftTab === "power" ? "on" : ""}">Power</button></div>`;
+    <button data-tab="power" class="${leftTab === "power" ? "on" : ""}">Power</button>
+    <button data-tab="questions" class="${leftTab === "questions" ? "on" : ""}">Questions${(G.conflicts || []).length ? ` <span class="qn">${G.conflicts.length}</span>` : ""}</button></div>`;
 }
 function bindTabs() {
   $("#left").querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { leftTab = b.dataset.tab; renderLeft(); });
 }
-function renderLeft() { leftTab === "parts" ? renderParts() : leftTab === "power" ? renderPower() : renderSystems(); }
+function renderLeft() { leftTab === "parts" ? renderParts() : leftTab === "power" ? renderPower() : leftTab === "questions" ? renderQuestions() : renderSystems(); }
 function renderPower() {
   if (SIM && !SIMRES) runSim();
   let h = tabsHTML() + `<div class="card">

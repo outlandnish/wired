@@ -66,7 +66,42 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path in ("/", "/index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as f:
                 return self._send(f.read(), "text/html; charset=utf-8", cache=False)
+        if path == "/decisions.json":
+            from .build import load_decisions
+            return self._send(json.dumps(load_decisions(self.pdf_path)).encode(), "application/json", cache=False)
         self.send_error(404)
+
+    def do_POST(self):
+        """Save an answer to a question the manual can't settle (which wire colour is right)."""
+        if urlparse(self.path).path != "/decide":
+            return self.send_error(404)
+        if self.headers.get("Origin") not in (None, f"http://{self.headers.get('Host')}"):
+            return self.send_error(403)                 # only the viewer itself may write
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0))
+            kind, pin, choice = body["kind"], str(body["pin"]), body.get("choice")
+            if kind != "colour" or not re.fullmatch(r"[\w:./*() +&'\-]{1,120}", pin):
+                raise ValueError
+            cols = [str(c) for c in body.get("colours", [])][:8]
+            if choice is not None and choice != "both" and choice not in cols:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            return self.send_error(400)
+        from .build import decisions_path, load_decisions
+        with self._lock:
+            dec = load_decisions(self.pdf_path)
+            col = dec.setdefault("colour", {})
+            if choice is None:
+                col.pop(pin, None)                      # undo
+            else:
+                col[pin] = {"choice": choice, "colours": cols, "pages": body.get("pages", {}),
+                            "at": __import__("time").strftime("%Y-%m-%d %H:%M")}
+            tmp = decisions_path(self.pdf_path) + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(dec, f, indent=1, sort_keys=True)
+            os.replace(tmp, decisions_path(self.pdf_path))
+        self._send(json.dumps({"ok": True, "file": os.path.basename(decisions_path(self.pdf_path))}).encode(),
+                   "application/json", cache=False)
 
 
 def serve(pdf_path: str, graph_path: str, port: int = 8765, open_browser: bool = True):

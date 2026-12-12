@@ -486,3 +486,20 @@ def test_brace_ends():
     w, r = links(71)
     braces = {t["id"] for t in r["terminals"] if t["kind"] == "brace"}
     assert any("RELAY:ACC2-*R1" in k and k & braces for k in w)
+
+
+def test_colour_conflicts_and_decisions(tmp_path):
+    import json, shutil
+    from wired.build import build, apply_decisions
+    # A54-1's wire is B-O: two black edges around an orange stripe, on a junction connector hub
+    w, r = links(110)
+    assert any(x["color"] == "B-O" for x in w.values() if "A54-1" in (x["a"], x["b"]) and x["kind"] == "wire")
+    # the IGS relay feed is W-B on p53 (*2) and W-R on p63: asked about, and an answer recolours the whole wire
+    g = build(PDF, str(tmp_path), 53, 63, log=lambda *a: None)
+    assert any(q["pin"] == "RELAY:IGS-5" for q in g["conflicts"])
+    pdf = tmp_path / "m.pdf"
+    (tmp_path / "m.decisions.json").write_text(json.dumps(
+        {"colour": {"RELAY:IGS-5": {"choice": "W-R", "colours": ["W-B", "W-R"]}}}))
+    apply_decisions(g, str(pdf), log=lambda *a: None)
+    assert not any(q["pin"] in ("RELAY:IGS-5", "FUSE:AM2 NO.1-2") for q in g["conflicts"])
+    assert not any(e["color"] == "W-B" for e in g["edges"] if "RELAY:IGS-5" in (e["a"], e["b"]))

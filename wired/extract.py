@@ -1344,10 +1344,34 @@ def extract_page(page, pno: int) -> dict:
             if any(segs[si].width > 2.05 for si in near):
                 break
             near = near | {sj for si in near for sj in nbrs[si] if sj in sset}
-        codes = [stroke_code(segs[si].color) for si in near if segs[si].width > 2.05]
-        base = next((c for c in codes if c and c != "W"), "W" if "W" in codes else None)
-        hits = sorted(c for c in cols if c.split("-")[0] == base)
-        return hits[0] if len(set(hits)) == 1 else None
+        own = term_segs.get(t, set()) & sset
+        if own and all(segs[si].width <= 2.05 for si in own):
+            # a pin's thin lead ending where wires of different colours leave (a relay-block oval feeding W-R
+            # and W-B): which of them is "its" colour isn't drawn
+            ends = [q for si in own for q in (segs[si].a, segs[si].b)]
+            ovals_at = [o for o in pass_rects if any(_rect_dist(e, o) <= 4.5 for e in ends)]
+            near_end = lambda q: any(_dist(q, e) < 7 for e in ends) or any(_rect_dist(q, o) <= 6 for o in ovals_at)
+            leaving = {stroke_code(segs[sj].color) for sj in sset if segs[sj].width >= 1.3 and sj not in own
+                       and any(near_end(q) for q in (segs[sj].a, segs[sj].b))} | {"W"}
+            # two different labels both drawn leaving there (W-R and W-B out of one oval): no colour of its own
+            fit = {c for c in cols if set(c.split("-")) <= leaving}
+            fit = {c for c in fit if not any(set(c.split("-")) < set(o.split("-")) for o in fit)}   # B inside R-B
+            if len(fit) > 1:
+                return "?"
+        # every stroke drawn along the same line (white casing, base colour, stripe)
+        wide = [segs[si] for si in near if segs[si].width > 2.05]
+        along = [sg for sg in (segs[si] for si in sset)
+                 if any(_pt_seg_dist(sg.a, w.a, w.b) < 1.5 and _pt_seg_dist(sg.b, w.a, w.b) < 1.5 for w in wide)]
+        # the colours drawn there, base or stripe or edge (a B-O wire can be two black edges around an orange
+        # stripe); white always counts, a white casing is drawn under every wire
+        present = {stroke_code(sg.color) for sg in along} | {"W"}
+        base_codes = [stroke_code(sg.color) for sg in along if sg.width > 2.05]
+        base = next((c for c in base_codes if c and c != "W"), None)
+        hits = sorted(c for c in cols if set(c.split("-")) <= present and (base is None or c.split("-")[0] == base))
+        if len(hits) > 1:                   # prefer the label using the most of what is drawn (B-O over B)
+            most = max(len(set(c.split("-")) - {"W"}) for c in hits)
+            hits = [c for c in hits if len(set(c.split("-")) - {"W"}) == most]
+        return hits[0] if len(hits) == 1 else None
 
     def label_of(seglist, dist=None):
         col, tags, best = "", [], 1e18
@@ -1544,10 +1568,14 @@ def extract_page(page, pno: int) -> dict:
                     continue
                 done.add(tid)
                 mine = [si for si in sids if owner.get(si) is not None and terminals[owner[si]].id == tid]
-                bcol = lab_owner.get(k) or by_stroke(k, sids) or label_of(mine, dist)[0]
+                bst = by_stroke(k, sids)
+                if bst == "?" and not lab_owner.get(k):
+                    bcol = None        # its lead ends where wires of two colours leave: no colour of its own
+                else:
+                    bcol = lab_owner.get(k) or (bst if bst != "?" else None) or label_of(mine, dist)[0]
                 _, btags = label_of(private.get(k, ()))
                 bpath = [[round(v, 1) for v in (*segs[si].a, *segs[si].b)] for si in mine] or path
-                wires.append(Wire(hub, tid, bcol or col, kind, bpath, btags or []))
+                wires.append(Wire(hub, tid, "" if bcol is None else (bcol or col), kind, bpath, btags or []))
 
     # ------------------------------------------------ shielded cables
     # a shield is one dashed polyline: three sides of a box around the shielded wires, then a run to the drain

@@ -3,13 +3,45 @@ import json, sys, collections
 
 
 def audit(graph_path, limit=12):
-  g = json.load(open(graph_path))
+  issues = find_issues(json.load(open(graph_path)))
+  report(issues, limit)
+
+
+def find_issues(g):
+  """Every cross-page check, as {section: [items]}."""
   N, E, C = g["nodes"], g["edges"], g["components"]
+  decided = g.get("decided_pins", {})
   PASS = {"jb", "joint", "junction"}
   by_pin = collections.defaultdict(list)
   for i, e in enumerate(E):
       for a in (e["a"], e["b"]):
           by_pin[a].append(i)
+
+  def far_ends(nid, colour):
+      """Device pins a wire of this colour leads to from pin nid (through splices, hubs, page edges)."""
+      out, seen, st = set(), {nid}, [nid]
+      while st:
+          x = st.pop()
+          for i in by_pin[x]:
+              e = E[i]
+              if e["kind"] != "wire" or e["color"] != colour:
+                  continue
+              y = e["b"] if e["a"] == x else e["a"]
+              if y in seen:
+                  continue
+              seen.add(y)
+              if N.get(y, {}).get("kind") == "pin":
+                  out.add(y)
+              else:
+                  st.append(y)
+      return out
+
+  def separate_wires(nid, cols):
+      """Different colours on one pin are different wires when each leads somewhere the others don't
+      (the IG2 fuse output: P to A/B MAIN, GR to the IGS relay coil). The same far end in two colours is
+      a real disagreement."""
+      ends = [far_ends(nid, c) for c in cols]
+      return all(ends) and all(not (ends[i] & ends[j]) for i in range(len(ends)) for j in range(i + 1, len(ends)))
 
   issues = collections.defaultdict(list)
   for nid, n in N.items():
@@ -23,6 +55,12 @@ def audit(graph_path, limit=12):
           conds[e["color"]].append({f: v for f, v in e.get("cond", [])})
       def compatible(a, b):
           return all(a[f] == b[f] for f in a if f in b)
+      if len(cols) > 1 and decided.get(nid) == "both":
+          issues["colours you marked as both real"].append((nid, dict((k, sorted(v)) for k, v in cols.items())))
+          continue
+      if len(cols) > 1 and separate_wires(nid, cols):
+          issues["separate wires of different colours (ok)"].append((nid, dict((k, sorted(v)) for k, v in cols.items())))
+          continue
       if len(cols) > 1:
           ks = list(cols)
           # colours seen only under mutually exclusive options are legitimate variants
@@ -64,6 +102,10 @@ def audit(graph_path, limit=12):
   for nid in N:
       if nid.startswith("?"):
           issues["unresolved pin id"].append((nid, [a[0] for a in N[nid]["at"]]))
+  return issues
+
+
+def report(issues, limit=12):
   pages_issue = collections.Counter()
   for k, lst in issues.items():
       for it in lst:
