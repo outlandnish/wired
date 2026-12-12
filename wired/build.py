@@ -842,7 +842,9 @@ def find_buses(comps, nodes, edges):
     return merged
 
 
-ROLE_FUNCS = {"ACCD": "ACC", "IG1D": "IG1", "IG2D": "IG2", "STA": "ST"}   # power-control ECU outputs
+ROLE_FUNCS = {"ACCD": "ACC", "IG1D": "IG1", "IG2D": "IG2",      # power-control outputs (Certification ECU)
+              "STA": "ST", "SSHUT": "MAIN", "MCR": "ETCS", "IREL": "INJ"}   # ECM decisions
+ECU_ROLES = {"ST", "MAIN", "ETCS", "INJ"}
 
 IGN_POSITIONS = [   # key positions vs terminal names (typical Toyota/Subaru key switch)
     ("LOCK", {}),
@@ -924,15 +926,21 @@ def add_states(comps, nodes, edges, log):
                     outputs[role].add(d)
                     driven[role].add(cid)
     if outputs:
-        states = [("OFF", []), ("ACC", ["ACC"]), ("ON", ["ACC", "IG1", "IG2"]), ("START", ["IG1", "IG2", "ST"])]
+        # ECM defaults (not in the EWD; usual Toyota behaviour): with IGSW live the ECM holds its main relay
+        # (SSHUT -> EFI MAIN) and throttle relay (MCR -> ETCS); the injector driver relay (IREL) only while
+        # cranking or running; STA only while cranking (it drops STA once it sees engine speed)
+        states = [("OFF", []), ("ACC", ["ACC"]), ("ON", ["ACC", "IG1", "IG2", "MAIN", "ETCS"]),
+                  ("START", ["IG1", "IG2", "ST", "MAIN", "ETCS", "INJ"]),
+                  ("RUN", ["ACC", "IG1", "IG2", "MAIN", "ETCS", "INJ"])]
         ps = comps.setdefault("_power_states", {"id": "_power_states", "type": "meta", "pins": [], "pages": [],
                                                 "name": "Power states"})
         ps["outputs"] = {k: sorted(v) for k, v in outputs.items()}
         ps["relays"] = {k: sorted(v) for k, v in driven.items()}
-        ps["states"] = [{"name": n, "roles": rs, "drive": sorted(p for r in rs for p in outputs.get(r, ()))}
+        ps["states"] = [{"name": n, "roles": rs, "drive": sorted(p for r in rs for p in outputs.get(r, ())),
+                         "ecu": sorted(p for r in rs if r in ECU_ROLES for p in outputs.get(r, ()))}
                         for n, rs in states]
-        ps["source"] = ("roles from the ECU output names on the coil lines (ACCD/IG1D/IG2D/STA); which outputs are on "
-                        "in each mode is the usual Toyota power-mode logic (ACC cut while cranking), not in the EWD")
+        ps["source"] = ("roles from the ECU output names on the coil lines (ACCD/IG1D/IG2D; ECM STA/SSHUT/MCR/IREL); "
+                        "which outputs are on in each mode is the usual Toyota logic (ACC cut while cranking), not in the EWD")
         power = ps["relays"]
     else:
         power = {}

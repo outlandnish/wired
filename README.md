@@ -43,20 +43,30 @@ uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on firs
 - **Parts** tab: devices (e.g. ECM → A33, A34, A35, A36) and fuses (by box), relays, J/B connectors, joints
   and grounds. A device opens to every connector, each with its face and a pin table (pin, function, wire
   colour at the pin, where it goes).
-- **Power** tab, a virtual power-up: pick OFF / ACC / ON / START and battery power is propagated through
+- **Power** tab, a virtual power-up: pick OFF / ACC / ON / START / Running and battery power is propagated through
   fusible links, fuses, relay contacts and switch positions. Relays follow the power state or your override, and
   otherwise energise when their coil sees power and ground (repeated until nothing changes). It lists
   energised relays, live fuses, powered devices and which CAN nodes have power, draws live wires red on the
   page, and marks live (●) and ground (⏚) pins. Battery-live points come from the power chart.
   - **Power states drive ECU outputs, not relays.** Each push-start relay's role comes from the ECU output
     named on its coil line: `ACCD` (D41-4) → ACC1/2, `IG1D` (D41-6) → IG1 NO.1–3, `IG2D` (D48-9) → IG2,
-    `STA` (ECM A35-26) → ST. ACC = ACCD; ON = ACCD + IG1D + IG2D; START = IG1D + IG2D + STA (ACC cut while
-    cranking: the usual Toyota power-mode logic, not shown in the EWD). Everything downstream follows from
-    the circuit: IGS pulls in off the IG2 fuse, IG1 NO.4 off the 10A HEATER fuse behind IG1 NO.3, and the
-    starter only cranks once the clutch start switch (M/T) or P/N (A/T) closes.
+    and the ECM's `STA` → ST, `SSHUT` → EFI MAIN1–3, `MCR` → ETCS, `IREL` → INJ.
+
+    | state | power-control outputs | ECM defaults |
+    |---|---|---|
+    | ACC | ACCD | — |
+    | ON | ACCD, IG1D, IG2D | SSHUT, MCR |
+    | START | IG1D, IG2D (ACC cut) | SSHUT, MCR, IREL, STA |
+    | Running | ACCD, IG1D, IG2D | SSHUT, MCR, IREL (STA dropped once the ECM sees engine speed) |
+
+    Which outputs are on in each mode is the usual Toyota logic, not shown in the EWD; the repair manual's ECU
+    terminal tables would confirm it. Everything downstream follows from the circuit: IGS pulls in off the IG2
+    fuse, IG1 NO.4 off the 10A HEATER fuse behind IG1 NO.3, and the starter only cranks once the clutch start
+    switch (M/T) or P/N (A/T) closes.
   - **Supply class** of every pin, tagged in pin tables: **battery** (live with the car off), **ACC**,
     **IG** (ON and START), **START**, or **via <relay>** (live only when that relay pulls in, e.g. ECM +B via
-    EFI MAIN). Worked out by simulating each state, so it needs nothing beyond the wiring diagram.
+    EFI MAIN). Worked out by simulating each power mode without the ECM defaults, so it needs nothing beyond
+    the wiring diagram.
   - **Diodes** (113, mostly in the meter and lamp assemblies) are one-way two-pin parts: a feed passes anode →
     cathode, ground never passes through, and a feed stops where a net is grounded (an LED or lamp is a load).
   - **Buses**: CAN (11 nodes), LIN (Certification ECU ↔ ID Code Box ↔ steering lock; Main Body ECU ↔ power

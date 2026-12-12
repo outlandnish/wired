@@ -218,12 +218,13 @@ function setOvr(key, val) {
 }
 let STATE = null;
 try { STATE = localStorage.getItem("wired-state") || null; } catch (e) {}
-const KEYPOS = { OFF: "LOCK", ACC: "ACC", ON: "ON", START: "START" };
+const KEYPOS = { OFF: "LOCK", ACC: "ACC", ON: "ON", START: "START", RUN: "ON" };
+let NO_ECU = false;      // supply classification: power modes only, no ECM decisions
 /* ECU outputs a push-start power state switches on */
 function stateDrive() {
   const ps = G.components._power_states; if (!ps || !STATE || !ps.states) return [];
   const st = ps.states.find(x => x.name === STATE);
-  return st ? st.drive || [] : [];
+  return st ? (st.drive || []).filter(d => !(NO_ECU && (st.ecu || []).includes(d))) : [];
 }
 function energised(cid) {
   if (cid in OVR) return OVR[cid] === "on";
@@ -383,7 +384,7 @@ function supplyClass() {
   if (_supply) return _supply;
   const save = [OVR, STATE, SIMRES], seen = {};
   try {
-    OVR = {};
+    OVR = {}; NO_ECU = true;
     for (const st of ["OFF", "ACC", "ON", "START"]) {
       STATE = st;
       for (const k of simulate().live) (seen[k] ||= new Set()).add(st);
@@ -395,7 +396,7 @@ function supplyClass() {
       OVR = { [c.id]: "on" };
       for (const k of simulate().live) if (!seen[k]) seen[k] = new Set(["relay:" + c.id]);
     }
-  } finally { [OVR, STATE, SIMRES] = save; }
+  } finally { [OVR, STATE, SIMRES] = save; NO_ECU = false; }
   const out = {};
   for (const [k, v] of Object.entries(seen)) {
     const r = [...v].find(x => x.startsWith("relay:"));
@@ -463,7 +464,7 @@ function edgeOK(ei) {
 function renderOpts() {
   const feats = G.features || {};
   let h = `<div class="row"><span>Power state</span>
-    <select id="stateSel"><option value="">any</option>${["OFF", "ACC", "ON", "START"].map(x =>
+    <select id="stateSel"><option value="">any</option>${["OFF", "ACC", "ON", "START", "RUN"].map(x =>
       `<option value="${x}" ${STATE === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
     ${Object.keys(OVR).length ? `<div class="row"><span>${Object.keys(OVR).length} state override${Object.keys(OVR).length > 1 ? "s" : ""}: ${
       esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "").replace(/^drive:/, "")} ${v}`).join(", "))}</span><button id="ovrReset" class="nav">reset</button></div>` : ""}
@@ -1066,9 +1067,9 @@ function renderLeft() { leftTab === "parts" ? renderParts() : leftTab === "power
 function renderPower() {
   if (SIM && !SIMRES) runSim();
   let h = tabsHTML() + `<div class="card">
-    <div class="seg2">${[["", "off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"]].map(([v, l]) =>
+    <div class="seg2">${[["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"], ["RUN", "Running"]].map(([v, l]) =>
       `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="sub">Simulate power from the battery. ECU outputs aren't modelled; set those relays by hand.</div></div>`;
+    <div class="sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.</div></div>`;
   if (SIMRES) {
     const R = SIMRES;
     const relays = Object.keys(R.rel).filter(k => R.rel[k]).sort(byNum);
