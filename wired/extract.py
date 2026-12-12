@@ -467,20 +467,36 @@ def _axis(s):
     return "d"
 
 
-def _may_join(s, s2, p, dots):
-    """Corner joins and collinear overlaps always connect; a wire ending on the side of a
-    harness wire only connects where the diagram draws a junction dot."""
+# How strokes connect. Every join in the conductor graph is one of these, and is recorded with its rule name
+# (WIRED_DBG_PT=x,y prints them). "thick" = harness wire stroke (>= 2 pt), "thin" = J/B busbar / lead.
+#
+#   rule          contact                                       joins when
+#   end-end       an end within 2 pt of another stroke's end    always (unless at a pin label: pins split wires)
+#   side-same     an end on the side of a stroke, same axis     always (collinear pieces of one line)
+#   side-thin     a thin end on the side of a thin stroke       always (busbar T)
+#   side-jog      a thick diagonal end on a straight wire       always (a jog merges; crossings are never diagonal)
+#   side-dot      a thick end on the side of a thick wire       only at a junction dot
+#   (no join)     thick end on a thin stroke, or vice versa     never (a lead lying under a harness wire)
+#   cross-dot     two unbroken lines crossing                   only at a junction dot (same thickness class)
+#   overlap       collinear thick strokes overlapping > 2 pt    always (spine + colour + stripe of one wire)
+#   corner        perpendicular thick ends within 6 pt          always (striped wires are mitred short)
+#   marker        ends at a pass-through marker / oval          always (J/B oval, relay-block number)
+JOIN_RULES = ("end-end", "side-same", "side-thin", "side-jog", "side-dot", "cross-dot", "overlap", "corner", "marker")
+
+
+def _contact_rule(s, s2, p, dots):
+    """an end p of stroke s touching stroke s2: the rule that joins them, or None"""
     if min(_dist(p, s2.a), _dist(p, s2.b)) <= SNAP:
-        return True
+        return "end-end"
     if (s.width >= 2) != (s2.width >= 2):
-        return False          # harness stroke lying over a thin component lead
+        return None
     if s.width >= 2 and _axis(s) == "d" and _axis(s2) != "d":
-        return True           # a diagonal jog ending on a wire merges into it (crossings are never diagonal)
+        return "side-jog"
     if _axis(s) == _axis(s2) != "d":
-        return True
+        return "side-same"
     if s.width < 2 and s2.width < 2:
-        return True
-    return any(_dist(p, d) <= 3.5 for d in dots)
+        return "side-thin"
+    return "side-dot" if any(_dist(p, d) <= 3.5 for d in dots) else None
 
 
 def _on_box_edge(s, r, tol=1.2):
@@ -848,8 +864,11 @@ def extract_page(page, pno: int) -> dict:
     uf = UF()
     nbrs: dict[int, set] = {i: set() for i in range(len(segs))}
 
-    def join(i, j):
+    why = {}         # (i, j) -> rule name
+
+    def join(i, j, rule):
         uf.u(i, j); nbrs[i].add(j); nbrs[j].add(i)
+        why.setdefault((min(i, j), max(i, j)), rule)
 
     for si in range(len(segs)):
         uf.f(si)
@@ -863,8 +882,10 @@ def extract_page(page, pno: int) -> dict:
             if at_pin(p, s.width):
                 continue           # wires are split at pins
             for sj, s2 in enumerate(segs):
-                if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP and _may_join(s, s2, p, dots):
-                    join(si, sj)
+                if sj != si and _pt_seg_dist(p, s2.a, s2.b) <= SNAP:
+                    rule = _contact_rule(s, s2, p, dots)
+                    if rule:
+                        join(si, sj, rule)
     # a junction dot on a crossing of two unbroken lines (a lead drawn straight across a busbar) joins them:
     # the endpoint rule above never sees it because neither line ends there
     for d in dots:
@@ -872,7 +893,7 @@ def extract_page(page, pno: int) -> dict:
         for i in through:
             for j in through:
                 if i < j and (segs[i].width >= 2) == (segs[j].width >= 2) and _axis(segs[i]) != _axis(segs[j]):
-                    join(i, j)
+                    join(i, j, "cross-dot")
     # a wire is several overlapping strokes (white spine + colour + stripe edges): join strokes that lie
     # on top of each other even when both ends sit at pins (no free end to join through)
     for si, s1 in enumerate(segs):
@@ -894,7 +915,7 @@ def extract_page(page, pno: int) -> dict:
                     continue
                 lo1, hi1 = sorted((s1.a[0], s1.b[0])); lo2, hi2 = sorted((s2.a[0], s2.b[0]))
             if min(hi1, hi2) - max(lo1, lo2) > 2.0:
-                join(si, sj)
+                join(si, sj, "overlap")
     # corners of striped wires: the white spine is mitred short, so perpendicular thick ends
     # that meet within a wire's width are one wire turning a corner
     thick_ends = [(si, p) for si, s in enumerate(segs) if s.width >= 2 for p in (s.a, s.b)
@@ -903,7 +924,7 @@ def extract_page(page, pno: int) -> dict:
     for i, (si, p) in enumerate(thick_ends):
         for sj, q in thick_ends[i + 1:]:
             if sj != si and _dist(p, q) <= 6.0 and _axis(segs[si]) != _axis(segs[sj]):
-                join(si, sj)
+                join(si, sj, "corner")
                 corner_pts.add((si, p)); corner_pts.add((sj, q))
     # pass-through markers join the segments ending at them
     near_sets = [[si for si, s in enumerate(segs) if min(_dist(c, s.a), _dist(c, s.b)) <= 10.0] for c in passthru]
@@ -912,7 +933,7 @@ def extract_page(page, pno: int) -> dict:
         for a in near:
             for b2 in near:
                 if a < b2:
-                    join(a, b2)
+                    join(a, b2, "marker")
 
     seg_terms: dict[int, set] = {}
     end_used = set()
@@ -1179,8 +1200,10 @@ def extract_page(page, pno: int) -> dict:
                     term_segs.setdefault(len(terminals) - 1, set()).add(si)
         terms |= extra_terms
         if DBG_PT and any(_pt_seg_dist(DBG_PT, segs[si].a, segs[si].b) < 2 for si in sids):   # WIRED_DBG_PT=x,y
+            ss = set(sids)
             print("group", [tuple(round(v) for v in (*segs[si].a, *segs[si].b)) + (segs[si].width,) for si in sids][:12],
-                  "terms", [terminals[k].id for k in terms])
+                  "terms", [terminals[k].id for k in terms],
+                  "joins", sorted({r for (i, j), r in why.items() if i in ss}))
         if not (real or any(terminals[k].kind in ("ground", "offpage") for k in terms)):
             continue
         if len(terms) < 2:
