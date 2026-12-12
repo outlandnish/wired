@@ -468,3 +468,14 @@ def test_stacked_variant_pins_and_double_drains():
     drains = {(x["a"], x["b"]) for x in w.values() if x["kind"] == "drain"}
     sh = {a for a, b in drains if b == "A19-19"}
     assert sh and any((s, "AL1-22") in drains for s in sh)
+
+
+def test_motor_inside_device_and_battery_ground():
+    # the steering column's motor: its U/V/W leads from z1 end on it
+    w, r = links(240)
+    m = "PART:Power Steering Motor in Steering Column Assembly"
+    for pin in ("z1-1", "z1-2", "z1-3"):
+        assert any(pin in k and any(x.startswith(m + "-") for x in k) for k in w), pin
+    # the battery's - terminal goes to body ground
+    w, r = links(52)
+    assert frozenset(("GND:BODY", "PART:Battery-*B1")) in w

@@ -860,6 +860,50 @@ def extract_page(page, pno: int) -> dict:
         if j not in consumed and not u.bold and u.dir == (1, 0) and RE_JB.match(u.text):
             passthru.append(u.c)
 
+    # a motor symbol drawn inside a device (circle around "M", brushes as small boxes): a part of that device,
+    # named by its printed label, whose leads end on it like a block's
+    geo_ = geometry(page)
+    for t in small:
+        if t.text.strip() != "M" or t.bold:
+            continue
+        cs = [c for c in geo_.curves if all(_dist(q, t.c) < 12 for q in (c[0][0], c[0][3]))]
+        if len(cs) < 3:
+            continue
+        xs = [q[0] for c in cs for q in c[0]]; ys = [q[1] for c in cs for q in c[0]]
+        r = [min(xs), min(ys), max(xs), max(ys)]
+        if not (r[0] < t.c[0] < r[2] and r[1] < t.c[1] < r[3]):
+            continue
+        circ = tuple(r)                              # brushes hugging the circle: small boxes or three-line U's
+        for sh in geo_.shapes:
+            if sh.rect_like and max(sh.size) < 9 and _bbox_gap(sh.bbox, circ) < 2:
+                r = [min(r[0], sh.bbox[0]), min(r[1], sh.bbox[1]), max(r[2], sh.bbox[2]), max(r[3], sh.bbox[3])]
+        for st in geo_.strokes:
+            if st.kind == "l" and _dist(st.a, st.b) < 10 and all(_rect_dist(q, circ) < 5 for q in (st.a, st.b)):
+                r = [min(r[0], st.a[0], st.b[0]), min(r[1], st.a[1], st.b[1]),
+                     max(r[2], st.a[0], st.b[0]), max(r[3], st.a[1], st.b[1])]
+        r = tuple(r)
+        hosts = [b for b in boxes if b["rect"][0] <= r[0] and b["rect"][1] <= r[1] and b["rect"][2] >= r[2]
+                 and b["rect"][3] >= r[3] and b.get("connector")]
+        if not hosts:
+            continue                                  # a motor that is a device of its own has its own body
+        host = min(hosts, key=lambda b: (b["rect"][2] - b["rect"][0]) * (b["rect"][3] - b["rect"][1]))
+        near = [l for l in read_name_lines(page) if _rect_dist(l["c"], r) < 22]
+        grp, grew = near[:1], True
+        while grew and grp:
+            grew = False
+            for l in near:
+                if l not in grp and l["dir"] == grp[0]["dir"] and any(_bbox_gap(l["bbox"], g["bbox"]) < 2.5 for g in grp):
+                    grp.append(l); grew = True
+        d0 = grp[0]["dir"] if grp else (1, 0)
+        label = " ".join(g["text"] for g in sorted(grp, key=lambda g: g["c"][0] * -d0[1] + g["c"][1] * d0[0]))
+        pname = host.get("name") or host["connector"].replace("PART:", "")
+        if pname.rstrip().endswith("Motor"):
+            continue                                  # the device is the motor itself
+        if "Motor" not in label or label.strip() == pname.strip():
+            label = "Motor"                           # damper positions ("HOT", "DEF") and the device's own name
+        nm = f"{label} in {pname}"
+        boxes.append({"rect": r, "connector": f"PART:{nm}", "name": nm, "block": True, "nth": ""})
+
     # named fuse / relay drawn without pin numbers (inside a J/B): its leads still connect.
     # Which pin number a lead is can't be read, so it becomes an unnumbered pin "<id>-*".
     pinned = {t.connector for t in terminals if t.kind == "pin"}
@@ -905,6 +949,14 @@ def extract_page(page, pno: int) -> dict:
             lo, hi = sorted((sg.a[1], sg.b[1]))
             if abs(sg.a[0] - tx) > 0.6 or abs(hi - ty) > 1.0:
                 continue
+            # the battery's - terminal: a lead from a pin well inside its body down to an unlabelled ground
+            inner = next((b for b in boxes if b["connector"] and b["rect"][0] < tx < b["rect"][2]
+                          and b["rect"][1] < lo < b["rect"][3] - 3), None)
+            if inner and any(t.kind == "pin" and t.connector == inner["connector"] and _dist(t.xy, (tx, lo)) < 2
+                             for t in terminals):
+                terminals.append(Terminal("GND:BODY", "ground", (tx, ty), "GND:BODY", "",
+                                          {"label": (tx - 0.5, ty - 0.5, tx + 0.5, ty + 0.5)}))
+                break
             body = next((b for b in boxes if b["connector"] and b["rect"][0] < tx < b["rect"][2]
                          and abs(b["rect"][3] - lo) <= 1.5), None)
             if body:
