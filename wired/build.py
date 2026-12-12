@@ -116,7 +116,7 @@ def classify(conn: str, ctype_hint: str) -> str:
         return "ground"
     if re.fullmatch(r"\d{1,2}[A-Z]", conn):
         return "jb"
-    if re.fullmatch(r"[A-Z]{2}\d{1,2}", conn):
+    if re.fullmatch(r"(?:[A-Z]{2}|[A-Z][a-z]|[a-z][A-Z])\d{1,2}", conn):
         return "joint"
     return ctype_hint or "part"
 
@@ -324,6 +324,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         c["pages"].update(a[0] for a in n["at"])
     for code, c in comps.items():
         votes = name_votes.get(code) or name_votes.get(code.split("/")[0])
+        if votes:
+            votes = Counter({clean_name(k): v for k, v in votes.items()})
         if c["type"] == "fuse":
             c["name"] = code[5:] + " fuse"
         elif c["type"] == "relay":
@@ -499,6 +501,18 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                    "fuses_not_in_graph": sorted(n for n, i in ftable.items() if fuse_id(n, i) not in comps)}
     sources_list = sources
 
+    # diodes / LEDs: one-way two-pin parts (anode A -> cathode K)
+    n_d = 0
+    dnames = {t["connector"]: t["extra"].get("name", "") for r in pages.values() for t in r["terminals"]
+              if t["connector"].startswith("DIODE:")}
+    for cid, c in comps.items():
+        if cid.startswith("DIODE:"):
+            c["name"] = clean_name(dnames.get(cid) or "Diode")
+            c["behavior"] = {"kind": "diode", "anode": "A", "cathode": "K", "switches": []}
+            c["name"] = c.get("name") or "Diode"
+            n_d += 1
+    log(f"diodes: {n_d}")
+
     # group multi-connector devices (ECM = A33..A36) by shared name
     devices = defaultdict(list)
     for code, c in comps.items():
@@ -507,6 +521,67 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     for name, codes in devices.items():
         for code in codes:
             comps[code]["device"] = sorted(codes)
+
+    # ---- where things are in the car (sections F, G): points on the location pictures
+    from .locations import parse_locations
+    n_loc = Counter()
+    places = []
+    def put(cid, it, what):
+        if cid in comps:
+            w = {"page": it["page"], "x": it["x"], "y": it["y"], "area": it.get("area", ""), "what": what}
+            if it.get("box"):
+                w["box"] = it["box"]
+            if w not in comps[cid].setdefault("where", []):
+                comps[cid]["where"].append(w)
+            n_loc[comps[cid]["type"]] += 1
+            return True
+        return False
+    for it in parse_locations(doc):
+        k = it["kind"]
+        if k == "connector":
+            put(it["code"], it, "connector")
+        elif k == "joint_or_ground":
+            code = it["code"]
+            put(("GND:" + code) if re.fullmatch(r"[A-Za-z]\d{1,2}", code) else code, it,
+                "ground point" if re.fullmatch(r"[A-Za-z]\d{1,2}", code) else "harness joint")
+        elif k == "relay":
+            put(map_name(it["name"], comps) or "", it, "relay slot")
+        elif k == "fuse":
+            put(map_name(it["name"], comps) or "", it, "fuse slot")
+        elif k == "place":
+            places.append(it)
+    # overview pictures name devices (ECM, Main Body ECU) and boxes (Engine Room R/B): match by name
+    dev_by_name = defaultdict(list)
+    for cid, c in comps.items():
+        if c["type"] in ("part", "junction") and c.get("name") and len(c["name"]) > 2:
+            dev_by_name[c["name"]].append(cid)
+    for it in places:
+        low = it["name"].lower()
+        hits = [n for n in dev_by_name if re.search(r"(^|\s)" + re.escape(n.lower()) + r"($|\s)", low)]
+        for n in sorted(hits, key=len, reverse=True)[:1]:
+            for cid in dev_by_name[n]:
+                put(cid, it, "device")
+    # fuses / relays without a slot of their own (built into the instrument-panel J/B): point at their box
+    box_place = {}
+    for it in places:
+        for bx in ("Engine Room R/B", "Engine Room J/B", "Instrument Panel J/B", "R/B No. 2", "Fusible Link Block"):
+            if bx.lower() in it["name"].lower():
+                box_place.setdefault(bx, it)
+    ip_relays = set()
+    for pn in range(1, 50):
+        if "Inner Circuit" in doc[pn - 1].get_text() or "(Cont'd)" in doc[pn - 1].get_text():
+            for t in re.findall(r"([A-Z0-9/.\- ]+?)\s+Relay", doc[pn - 1].get_text()):
+                rid = map_name(t.strip() + " Relay", comps)
+                if rid:
+                    ip_relays.add(rid)
+    for cid, c in comps.items():
+        if c["type"] not in ("fuse", "relay") or c.get("where"):
+            continue
+        bx = c.get("box") or ("Instrument Panel J/B Assembly" if cid in ip_relays else "")
+        it = next((v for k, v in box_place.items() if k.lower() in bx.lower()), None)
+        if it:
+            put(cid, dict(it, box=bx), "in " + bx)
+    log(f"locations: {dict(n_loc)}; {len(places)} named places on overview pictures")
 
     # ---- arrow references: "-> FAN NO. 2 Relay" resolved to components, and checked against the graph
     def norm(t):
@@ -658,6 +733,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "shields": shields,
         "power_check": power_check,
         "sources": sorted(sources),
+        "places": places,
         "buses": buses,
     }
     os.makedirs(out_dir, exist_ok=True)
@@ -727,11 +803,16 @@ def find_buses(comps, nodes, edges):
                 continue
             members = net(nid)
             done |= members
+            # a pin named as something else (a speed sensor's RR+ reached through a disputed joint pin) is
+            # not on the bus: keep it aside so the audit can show the suspect connection
+            odd = {m for m in members if kind in ("CAN", "LIN") and nodes[m].get("func")
+                   and not re.match(rx, nodes[m]["func"])}
+            members -= odd
             devs = sorted({comps.get(nodes[m]["connector"], {}).get("name") or nodes[m]["connector"] for m in members})
             if len(devs) < 2:
                 continue
             line = f if kind != "CAN" else ("CANH" if f.startswith("CANH") or f.endswith("H") else "CANL")
-            out.append({"kind": kind, "line": line, "pins": sorted(members), "devices": devs})
+            out.append({"kind": kind, "line": line, "pins": sorted(members), "devices": devs, "odd": sorted(odd)})
     # name them; CAN high/low halves of the same bus merge by shared devices
     merged = []
     for b in out:
@@ -743,6 +824,7 @@ def find_buses(comps, nodes, edges):
             twin["pins"] = sorted(set(twin["pins"]) | set(b["pins"]))
             twin["devices"] = sorted(set(twin["devices"]) | set(b["devices"]))
             twin["lines"] = sorted(set(twin["lines"]) | {b["line"]})
+            twin["odd"] = sorted(set(twin.get("odd", [])) | set(b.get("odd", [])))
             # merging can make earlier separate segments overlap: fold them in too
             for other in [m for m in merged if m is not twin and m["kind"] == twin["kind"]
                           and set(m["devices"]) & set(twin["devices"])]:
@@ -878,6 +960,14 @@ def split_same_name_fuses(pages, log):
                              json.dumps(pages[pn])).replace(f'"{c}"', f'"{c} {rt}"')
                 pages[pn] = json.loads(txt)
         log(f"fuse {c} drawn with ratings {sorted(rts)}: split by rating")
+
+
+def clean_name(n):
+    """'Passenger' s Airbag Module' -> "Passenger's Airbag Module"; 'No.  1' -> 'No. 1'; 'E. F. I.' -> 'E.F.I.'"""
+    n = re.sub(r"\s+", " ", n).strip()
+    n = re.sub(r"(['’])\s+s\b", r"\1s", n)
+    n = re.sub(r"\b([A-Z])\. (?=[A-Z]\.)", r"\1.", n)
+    return n
 
 
 def _colors_agree(a, b):

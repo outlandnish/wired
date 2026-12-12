@@ -25,7 +25,7 @@ COLOR_CODES = {"B", "W", "R", "G", "L", "Y", "BR", "LG", "GR", "O", "P", "SB", "
 RE_PIN = re.compile(r"^\d{1,3}$")
 RE_LETTER = re.compile(r"^[A-Z]$")
 RE_JB = re.compile(r"^\d{1,2}[A-Z]$")          # J/B connectors: 1D, 3A, 2B ...
-RE_JOINT = re.compile(r"^[A-Z]{2}\d{1,2}$")    # harness-to-harness: AD2, AC1, BD1 ...
+RE_JOINT = re.compile(r"^(?:[A-Z]{2}|[A-Z][a-z]|[a-z][A-Z])\d{1,2}$")    # harness-to-harness: AD2, AC1, Ge1, aD1
 RE_CODE = re.compile(r"([A-Za-z]{1,2}\d{1,3})(?:\(([A-Z])\))?")
 
 
@@ -284,7 +284,102 @@ def read_geometry(page):
         x, y = (s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2
         return r[0] + m < x < r[2] - m and r[1] + m < y < r[3] - m
     segs = [s for s in segs if not (s.width >= 2 and any(_mid_inside(s, r) for r in bodies))]
+    # diodes / LEDs: a small closed triangle (hatched) with the cathode bar at its tip. Leads run straight
+    # through them; cut the leads at the symbol so the diode becomes a one-way two-pin part.
+    global diodes
+    diodes = _find_diodes(page)
+    if diodes:
+        cut = []
+        for s in segs:
+            pieces = [(s.a, s.b)]
+            for d in diodes:
+                nxt = []
+                for a, b in pieces:
+                    nxt += _clip_out(a, b, d["box"])
+                pieces = nxt
+            cut += [Seg(a, b, s.color, s.width) for a, b in pieces if math.hypot(b[0] - a[0], b[1] - a[1]) >= 0.5]
+        segs = cut
     return segs, bodies, gray, octagons, _find_dots(tiny)
+
+
+diodes = []
+
+
+def _find_diodes(page):
+    L = []
+    for dr in page.get_drawings():
+        if (dr.get("width") or 0) > 1.5:
+            continue
+        for it in dr["items"]:
+            if it[0] == "l":
+                L.append(((it[1].x, it[1].y), (it[2].x, it[2].y)))
+    dist = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1])
+    ends = {}
+    for i, (a, b) in enumerate(L):
+        if 6 <= dist(a, b) <= 14:
+            for q in (a, b):
+                ends.setdefault((round(q[0]), round(q[1])), []).append(i)
+    out, seen = [], set()
+    for i, (a, b) in enumerate(L):
+        if not 6 <= dist(a, b) <= 14:
+            continue
+        for j in ends.get((round(b[0]), round(b[1])), []):
+            if j == i:
+                continue
+            c = L[j][1] if dist(L[j][0], b) < 0.6 else L[j][0]
+            if dist(c, b) < 0.6 or dist(c, a) < 0.6:
+                continue
+            closed = any(k not in (i, j) and ((dist(L[k][0], c) < 0.6 and dist(L[k][1], a) < 0.6)
+                                              or (dist(L[k][1], c) < 0.6 and dist(L[k][0], a) < 0.6))
+                         for k in ends.get((round(c[0]), round(c[1])), []))
+            if not closed:
+                continue
+            key = tuple(sorted((round(p[0]), round(p[1])) for p in (a, b, c)))
+            if key in seen:
+                continue
+            seen.add(key)
+            pts = [a, b, c]
+            sides = [(dist(pts[k], pts[(k + 1) % 3]), k) for k in range(3)]
+            if min(x for x, _ in sides) < 5 or max(x for x, _ in sides) > 15:
+                continue
+            # the base is the side whose ends are not equidistant... for an isosceles symbol: the odd side
+            lens = sorted(sides)
+            base_k = lens[0][1] if abs(lens[1][0] - lens[2][0]) < abs(lens[0][0] - lens[1][0]) else lens[2][1]
+            b0, b1 = pts[base_k], pts[(base_k + 1) % 3]
+            tip = pts[(base_k + 2) % 3]
+            mid = ((b0[0] + b1[0]) / 2, (b0[1] + b1[1]) / 2)
+            ax = (tip[0] - mid[0], tip[1] - mid[1]); n = math.hypot(*ax) or 1; ax = (ax[0] / n, ax[1] / n)
+            xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+            box = (min(xs) - 0.6, min(ys) - 0.6, max(xs) + 0.6, max(ys) + 0.6)
+            out.append({"box": box, "anode": (mid[0] - ax[0] * 1.6, mid[1] - ax[1] * 1.6),
+                        "cathode": (tip[0] + ax[0] * 1.6, tip[1] + ax[1] * 1.6),
+                        "c": ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)})
+    return out
+
+
+def _clip_out(a, b, r):
+    """parts of segment a-b outside rect r"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, a[0] - r[0]), (dx, r[2] - a[0]), (-dy, a[1] - r[1]), (dy, r[3] - a[1])):
+        if p == 0:
+            if q < 0:
+                return [(a, b)]
+            continue
+        t = q / p
+        if p < 0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+    if t0 >= t1:
+        return [(a, b)]
+    pt = lambda t: (a[0] + dx * t, a[1] + dy * t)
+    out = []
+    if t0 > 0:
+        out.append((a, pt(t0)))
+    if t1 < 1:
+        out.append((pt(t1), b))
+    return out
 
 
 def _find_dots(tiny):
@@ -419,6 +514,21 @@ def extract_page(page, pno: int) -> dict:
                     t.dir == (1, 0) and abs(u.bbox[0] - t.bbox[0]) < 2 and 0 <= u.bbox[1] - t.bbox[1] < 22) or (
                     t.dir != (1, 0) and abs(u.bbox[3] - t.bbox[3]) < 2 and 0 <= u.bbox[0] - t.bbox[0] < 22):
                 name_parts.append((u, j))
+        # a name line split into spans (at an apostrophe, a font change): follow it along the baseline
+        grew = True
+        while grew:
+            grew = False
+            for j, u in enumerate(small):
+                if u.bold or u.dir != t.dir or j in used_name or any(j == k for _, k in name_parts):
+                    continue
+                for v, _ in name_parts:
+                    if t.dir == (1, 0):
+                        cont = abs(u.bbox[1] - v.bbox[1]) < 1.5 and -0.5 <= u.bbox[0] - v.bbox[2] < 5
+                    else:
+                        cont = abs(u.bbox[0] - v.bbox[0]) < 1.5 and -0.5 <= v.bbox[1] - u.bbox[3] < 5
+                    if cont:
+                        name_parts.append((u, j)); grew = True
+                        break
         name_parts.sort(key=lambda x: (x[0].bbox[1], x[0].bbox[0]) if t.dir == (1, 0) else (x[0].bbox[0], -x[0].bbox[3]))
         for _, j in name_parts:
             used_name.add(j)
@@ -653,6 +763,15 @@ def extract_page(page, pno: int) -> dict:
     for k, r in enumerate(octagons):
         terminals.append(Terminal(f"p{pno}:S{k}", "splice", ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2),
                                   extra={"rect": r}))
+    # diodes: a two-pin part per symbol, A (anode) -> K (cathode)
+    for k, dd in enumerate(diodes):
+        host = next((b for b in boxes if _inside_any(dd["c"], [b["rect"]], pad=0)), None)
+        conn = f"DIODE:p{pno}-{k + 1}"
+        nm = "Diode" + (f" in {host['name'] or host['connector']}" if host and (host.get("name") or host.get("connector")) else "")
+        for pin, pt in (("A", dd["anode"]), ("K", dd["cathode"])):
+            terminals.append(Terminal(f"{conn}-{pin}", "pin", pt, conn, pin,
+                                      {"ctype": "part", "radius": 2.5, "name": nm, "diode": True,
+                                       "label": (pt[0] - 0.5, pt[1] - 0.5, pt[0] + 0.5, pt[1] + 0.5)}))
 
     # ------------------------------------------------ conductor graph
     uf = UF()

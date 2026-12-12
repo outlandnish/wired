@@ -18,8 +18,8 @@ uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on firs
 - **Search** by connector code (`A49`), name (`horn`, `ecm`), fuse/relay (`HORN NO.1`), pin (`1D-1`) or ground (`GND`).
 - **Click a pin on the page** to trace its circuit: the wires light up on every page they cross, and the panel
   lists every device pin the circuit reaches, the wire colors, and the in-line/J/B connectors it passes through.
-- **Component view:** every pin with its destination, a neighbor graph of what the component is wired to,
-  harness/ground location from the legend tables, and the connector-locator page.
+- **Component view:** every pin with its destination, function and supply class, harness/ground location
+  from the legend tables, and **in car**: where the part sits (see Locations below).
 - **Schematic view** (toggle in the toolbar): a diagram built from the graph that shows a component's
   whole circuit in one place, across every page it appears on, with no page-hopping. Each pin is drawn as a tree:
   - pin function labels (`PSW`, `ACP`, `CANH`) taken from the drawings;
@@ -48,7 +48,18 @@ uv run wired serve manuals/BRZ-wiring.pdf        # builds out/graph.json on firs
   otherwise energise when their coil sees power and ground (repeated until nothing changes). It lists
   energised relays, live fuses, powered devices and which CAN nodes have power, draws live wires red on the
   page, and marks live (●) and ground (⏚) pins. Battery-live points come from the power chart.
-  - **Buses**: CAN (12 nodes), LIN (Certification ECU ↔ ID Code Box ↔ steering lock; Main Body ECU ↔ power
+  - **Power states drive ECU outputs, not relays.** Each push-start relay's role comes from the ECU output
+    named on its coil line: `ACCD` (D41-4) → ACC1/2, `IG1D` (D41-6) → IG1 NO.1–3, `IG2D` (D48-9) → IG2,
+    `STA` (ECM A35-26) → ST. ACC = ACCD; ON = ACCD + IG1D + IG2D; START = IG1D + IG2D + STA (ACC cut while
+    cranking: the usual Toyota power-mode logic, not shown in the EWD). Everything downstream follows from
+    the circuit: IGS pulls in off the IG2 fuse, IG1 NO.4 off the 10A HEATER fuse behind IG1 NO.3, and the
+    starter only cranks once the clutch start switch (M/T) or P/N (A/T) closes.
+  - **Supply class** of every pin, tagged in pin tables: **battery** (live with the car off), **ACC**,
+    **IG** (ON and START), **START**, or **via <relay>** (live only when that relay pulls in, e.g. ECM +B via
+    EFI MAIN). Worked out by simulating each state, so it needs nothing beyond the wiring diagram.
+  - **Diodes** (113, mostly in the meter and lamp assemblies) are one-way two-pin parts: a feed passes anode →
+    cathode, ground never passes through, and a feed stops where a net is grounded (an LED or lamp is a load).
+  - **Buses**: CAN (11 nodes), LIN (Certification ECU ↔ ID Code Box ↔ steering lock; Main Body ECU ↔ power
     window master switch), the immobiliser line, the airbag sensor chain, transponder lines and the TC
     diagnostic line, each listed with which members have power. A device view lists its buses.
   - **ECU outputs**: ECU decisions aren't modelled, so you trigger them. **ECU outputs → relays** lists the 39
@@ -118,8 +129,8 @@ Components whose connections depend on state are read from their symbols (`wired
   ganged. The ignition switch `D55` is AM1 → {ACC, IG1} and AM2 → {IG2, ST2}, ganged.
 - **Key positions** (LOCK / ACC / ON / START) for a key switch come from its terminal names. They're
   marked *inferred*, so check them against the repair manual's continuity table.
-- **Push-button start power states** (OFF / ACC / ON / START) map to the ignition relays found by name
-  (IGS / IG2 / ST), also marked as inferred.
+- **Push-button start power states** (OFF / ACC / ON / START) drive the ECU outputs named on the ignition
+  relays' coil lines (see the Power tab above).
 
 - **Switch position tables.** Multi-position switches print a terminal × position table in their body, read
   directly: headlight dimmer `D50` (Flash / Low / High, and Off / Tail / Head / AUTO) and the push-start Engine
@@ -130,6 +141,22 @@ controls to set any relay (auto / energised / at rest), key position or switch p
 **Vehicle options → Ignition / power state** picks a state; the schematic then follows a relay or switch only
 through the contacts closed in that state, and labels each internal path ("when energised", "ON/START").
 `wired query out/graph.json D55` prints the position table.
+
+## Locations (sections F, G, I)
+
+`wired/locations.py` reads the location pictures and puts every part on them:
+
+- **Parts** (section G, "Position of Parts in …"): each connector code's label is followed along its leader
+  line to the part (245 connectors on 7 pictures: engine compartment, instrument panel, body).
+- **Relays and fuses** (section F): relay names and their leaders on each relay/fuse box drawing, and fuse
+  slots by their rating + name (upright or turned 90°). Relays and fuses built into the instrument-panel
+  J/B point at the J/B on the overview picture. All 35 relays and 64 of 65 fuses are placed.
+- **Harness joints and ground points** (G, pp. 46–48): all 29 joints and 14 of 15 ground points, plus the
+  section I index text ("Front Fender Apron LH").
+- **ECUs and boxes** on the overview pictures (pp. 20–22) are matched by name.
+
+In the inspector, **in car** lists each picture (box, area, kind, page); click one to open the page with a
+marker on the part.
 
 ## Connector faces
 
@@ -171,14 +198,19 @@ Pages checked against the drawings: 53, 54, 66, 75, 94, 99–101, 105, 106, 109,
 
 - **Loose ends: none.** Wire corners drawn only as stripes, diagonal jogs, or plain white wires drawn as two
   outline strokes are all followed.
-- **Page-edge stubs:** all 720 are joined to the facing page, and every join stays within one system.
+- **Page-edge stubs:** 756 are joined to the facing page, including thin J/B busbars and junction-connector
+  buses that run to the page border (IG1 NO.3's supply, the A37 bus from p109 to p110).
+- **Disputed pin AD1-19:** page 154 (CAN, A/T) and page 221 (ABS/VSC) both put a wire on harness joint AD1-19,
+  in different colours and to different places. Buses only count devices whose own pin is a named bus line, so
+  the rear speed sensor reached through it isn't listed on CAN; the connection itself stays in the graph.
 - **Option tags** are read from labels next to wires. A few variant drawings aren't labeled on every page
   (for example the ECU-B fuse's TPWS variant, or `D5-22`, labeled `ACC(∗2) KSW(∗3)`), so `wired audit` still
   lists 3 pins whose wire colors differ between pages. All three are real variants.
 - **Grounds are one big net.** The ground junction connectors really do tie many ground wires together,
   so tracing a ground pin reaches most of the car. That's correct, but noisy.
-- **Inside devices:** the graph shows that a relay's pins 1/2 or a fuse's 1/2 belong to the same device, but
-  it doesn't model coil versus contact. In the viewer, click the other pin to keep tracing.
+- **Inside devices:** relays (coil vs contacts), switches with blades, position tables and diodes are modelled;
+  resistors, potentiometers and other internal symbols aren't yet, so a device's internal circuit otherwise
+  doesn't conduct.
 
 `wired audit out/graph.json` cross-checks every page: the same pin should carry the same wire color on every page
 it's drawn on (unless the pages are mutually exclusive variants), harness joints should have two sides, and so on.

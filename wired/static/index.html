@@ -135,6 +135,12 @@
   .face .hit text { fill: #fff; font-weight: 700; }
   .face text { font: 9px var(--mono); fill: var(--ink); text-anchor: middle; dominant-baseline: central; pointer-events: none; }
   svg .endring { fill: none; stroke: var(--accent); stroke-width: 1.6; }
+  .sup { font: 10px var(--mono); padding: 0 4px; border-radius: 3px; margin-left: 4px; white-space: nowrap; }
+  .sup.batt { background: #ffe3e3; color: #c92a2a; } .sup.acc { background: #fff3bf; color: #946c00; }
+  .sup.ig { background: #d3f9d8; color: #2b8a3e; } .sup.st { background: #e5dbff; color: #5f3dc4; }
+  .sup.relay { background: #e7f5ff; color: #1864ab; }
+  svg .locmark { fill: rgba(224,49,49,.25); stroke: #e03131; stroke-width: 2; }
+  svg .locmark2 { fill: none; stroke: #e03131; stroke-width: 1; stroke-dasharray: 3 2; }
   svg .selring { fill: rgba(28,126,214,.18); stroke: var(--sel); stroke-width: 1.8; }
   #insp { padding: 0 0 20px; }
   .card { padding: 4px 14px 10px; }
@@ -231,6 +237,7 @@ function throughPins(cid, entry) {
   const pinOf = id => id.slice(id.lastIndexOf("-") + 1);
   const ep = pinOf(entry), full = p => `${cid}-${p}`;
   if (!b) return c.pins.filter(p => p !== entry).map(p => ({ pin: p, note: "", active: true }));
+  if (b.kind === "diode") return c.pins.filter(p => p !== entry).map(p => ({ pin: p, note: ep === "A" ? "diode →" : "diode ←", active: true }));
   const out = [];
   if (b.kind === "relay") {
     const en = energised(cid);
@@ -286,6 +293,7 @@ function deviceLinks(cid, pin, rel) {
   const ep = pin.slice(pin.lastIndexOf("-") + 1), full = p => `${cid}-${p}`;
   if (c.type === "fuse") return c.pins.filter(p => p !== pin);
   const b = c.behavior; if (!b) return [];
+  if (b.kind === "diode") return SPREAD === "live" && ep === "A" ? [full("K")] : [];
   const out = [];
   const pairs = closed => { for (const [a, z] of closed) { if (a === ep) out.push(full(z)); if (z === ep) out.push(full(a)); } };
   if (b.kind === "relay") {
@@ -321,13 +329,15 @@ function conducts(ei) {
   }
   return true;
 }
-function spread(seeds, rel) {
+let SPREAD = "live";      // diodes pass a live feed anode -> cathode only; ground never "flows" through them
+function spread(seeds, rel, mode, blocked) {
+  SPREAD = mode || "live";
   const seen = new Set(seeds.filter(x => G.nodes[x])), q = [...seen];
   while (q.length) {
     const cur = q.pop(), n = G.nodes[cur] || {};
-    for (const [nx, ei] of adj[cur] || []) if (!seen.has(nx) && conducts(ei)) { seen.add(nx); q.push(nx); }
+    for (const [nx, ei] of adj[cur] || []) if (!seen.has(nx) && conducts(ei) && !(blocked && blocked.has(nx))) { seen.add(nx); q.push(nx); }
     if (n.kind === "pin" && !PASS.has(n.ctype))
-      for (const nx of deviceLinks(n.connector, cur, rel)) if (!seen.has(nx)) { seen.add(nx); q.push(nx); }
+      for (const nx of deviceLinks(n.connector, cur, rel)) if (!seen.has(nx) && !(blocked && blocked.has(nx))) { seen.add(nx); q.push(nx); }
   }
   return seen;
 }
@@ -349,8 +359,8 @@ function simulate() {
     const srcs = baseS.concat(autos.filter(a => gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
     const grounds = baseG.concat(autos.filter(a => live.has(a.o.otherPin)).map(a => a.d));
     const prevL = live.size, prevG = gnd.size;
-    live = spread(srcs, rel);
-    gnd = spread(grounds, rel);
+    gnd = spread(grounds, rel, "gnd");
+    live = spread(srcs, rel, "live", gnd);     // a feed into a grounded net is a load or short: it stops there
     let changed = false;
     for (const c of relays) {
       if (why[c.id] === "override") continue;
@@ -365,6 +375,46 @@ function simulate() {
   return { live, gnd, rel, why, liveEdges, autoPins, iterations: it + 1 };
 }
 function runSim() { SIMRES = SIM ? simulate() : null; }
+/* Supply class of every point, from the circuit alone: simulate each power state with nothing overridden;
+   what is live in OFF is battery-constant, ACC / IG / START otherwise; whatever only goes live when one
+   relay is pulled in (EFI MAIN, FAN, HORN...) is switched by that relay. */
+let _supply = null;
+function supplyClass() {
+  if (_supply) return _supply;
+  const save = [OVR, STATE, SIMRES], seen = {};
+  try {
+    OVR = {};
+    for (const st of ["OFF", "ACC", "ON", "START"]) {
+      STATE = st;
+      for (const k of simulate().live) (seen[k] ||= new Set()).add(st);
+    }
+    STATE = "ON";
+    const base = simulate();
+    for (const c of Object.values(G.components)) {
+      if (c.type !== "relay" || !c.behavior || base.rel[c.id]) continue;
+      OVR = { [c.id]: "on" };
+      for (const k of simulate().live) if (!seen[k]) seen[k] = new Set(["relay:" + c.id]);
+    }
+  } finally { [OVR, STATE, SIMRES] = save; }
+  const out = {};
+  for (const [k, v] of Object.entries(seen)) {
+    const r = [...v].find(x => x.startsWith("relay:"));
+    out[k] = r ? { cls: "relay", label: "via " + r.slice(12) + " relay", relay: r.slice(6) }
+      : v.has("OFF") ? { cls: "batt", label: "battery" }
+      : v.has("ACC") && !v.has("START") ? { cls: "acc", label: "ACC" }
+      : v.has("ON") && v.has("START") ? { cls: "ig", label: "IG" }
+      : v.has("START") && !v.has("ON") ? { cls: "st", label: "START" }
+      : { cls: "ig", label: [...v].join("/") };
+  }
+  return (_supply = out);
+}
+function supplyTag(pid) {
+  const n = G.nodes[pid] || {}; if (n.kind !== "pin") return "";
+  const s = supplyClass()[pid]; if (!s) return "";
+  return `<span class="sup ${s.cls}" title="${esc(s.cls === "batt" ? "live with the car off (unswitched)" :
+    s.cls === "relay" ? "live only when " + s.relay + " is pulled in" : "switched: live in " + s.label)}">${esc(s.label)}</span>`;
+}
+
 /* ECU pins that switch a relay coil: [{relay, coilPin, otherPin, driver}] */
 let _ecuOut = null;
 function ecuOutputs() {
@@ -479,15 +529,16 @@ const colorsOf = es => [...new Set([...es].map(i => G.edges[i].color).filter(Boo
 const pagesOf = es => [...new Set([...es].map(i => G.edges[i].page))].sort((a, b) => a - b);
 
 // ------------------------------------------------------------------ page view
+let MARK = null;          // {page, x, y}: a "where is it" point on a location picture
 function showPage(p, keepScroll) {
-  if (!G.pages[p]) return;
+  if (!G.pages[p] && !locPages().has(p)) return;
   cur = p;
   const [W, H] = G.page_size;
   const el = $("#page");
   el.style.width = (W * zoom) + "px"; el.style.height = (H * zoom) + "px";
   $("#img").src = `/page/${p}.png`;
   $("#pno").textContent = "p." + p;
-  const info = G.pages[p];
+  const info = G.pages[p] || { title: "Location" };
   $("#ptitle").textContent = info.system || info.title || "";
   drawOverlay();
   document.querySelectorAll("#left .pg").forEach(b => b.classList.toggle("on", +b.dataset.p === p));
@@ -521,8 +572,34 @@ function drawOverlay() {
         s += `<circle class="pin" data-id="${esc(nid)}" cx="${x}" cy="${y}" r="7"><title>${esc(nid)} · ${esc(compName(nid))}</title></circle>`;
     }
   }
+  if (MARK && MARK.page === cur)
+    s += `<circle class="locmark" cx="${MARK.x}" cy="${MARK.y}" r="9"/><circle class="locmark2" cx="${MARK.x}" cy="${MARK.y}" r="20"/>`;
   svg.innerHTML = s;
 }
+let _locPages = null;
+function locPages() {
+  return _locPages || (_locPages = new Set(Object.values(G.components).flatMap(c => (c.where || []).map(w => w.page))));
+}
+/* where the part sits in the car: one line per picture, click to see the point */
+function whereHTML(ws) {
+  if (!ws || !ws.length) return "";
+  const seen = new Set();
+  const rows = ws.filter(w => { const k = w.page + w.what; if (seen.has(k)) return false; seen.add(k); return true; }).map(w =>
+    `<span class="link" data-loc="${w.page},${w.x},${w.y}">${esc([w.box, w.area].filter(Boolean).join(" · ") || "p" + w.page)}</span>` +
+    ` <span class="sub">${esc(w.what)} · p${w.page}</span>`);
+  return `<div>in car</div><div>${rows.join("<br>")}</div>`;
+}
+function showLoc(page, x, y) {
+  MARK = { page, x, y };
+  if (typeof setMode === "function" && mode !== "page") setMode("page");
+  showPage(page);
+  const sc = $("#scroll"); sc.scrollTop = Math.max(0, y * zoom - sc.clientHeight / 2);
+  sc.scrollLeft = Math.max(0, x * zoom - sc.clientWidth / 2);
+}
+document.addEventListener("click", ev => {
+  const t = ev.target.closest && ev.target.closest("[data-loc]"); if (!t) return;
+  const [p, x, y] = t.dataset.loc.split(",").map(Number); showLoc(p, x, y);
+});
 $("#ov").addEventListener("click", ev => {
   const id = ev.target.dataset && ev.target.dataset.id;
   if (id) selectPin(id, true);
@@ -587,6 +664,7 @@ function selectComp(id) {
   }
   let h = `<div class="card"><h2>${esc(c.id)}</h2><div class="name">${esc(c.name)} <span class="tag">${TYPE_LABEL[c.type]||c.type}</span></div>
     <div class="kv">${c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
+    ${whereHTML(c.where)}
     ${c.device && c.device.length > 1 ? `<div>device</div><div><span class="link" data-dev="${esc(c.name)}">${esc(c.name)}</span> · ${c.device.map(d => `<span class="link" data-comp="${esc(d)}">${esc(d)}</span>`).join(", ")}</div>` : ""}
     ${c.see_page && c.see_page.length ? `<div>locator</div><div>see p. ${c.see_page.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>` : ""}
     <div>on pages</div><div>${c.pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>
@@ -597,7 +675,7 @@ function selectComp(id) {
     const tgt = r.ends.map(e => `${esc(e)} <span class="sub">${esc(compName(e))}</span>`).slice(0, 4).join("<br>")
       + (r.ends.length > 4 ? `<br><span class="sub">+${r.ends.length - 4} more</span>` : "");
     h += `<tr class="click" data-pin="${esc(p)}"><td class="code">${esc(p.slice(p.lastIndexOf("-") + 1))}</td>
-      <td class="fn" style="font:11px var(--mono);color:var(--accent)">${esc((G.nodes[p] || {}).func || "")}</td>
+      <td class="fn" style="font:11px var(--mono);color:var(--accent)">${esc((G.nodes[p] || {}).func || "")} ${supplyTag(p)}</td>
       <td>${pinColors(p).map(chip).join(" ")}</td><td>${tgt || '<span class="sub">—</span>'}</td></tr>`;
   }
   h += "</table>";
@@ -1062,7 +1140,7 @@ function pinRow(pid) {
   const dest = ends.slice(0, 2).map(e => `<span class="link" data-pin="${esc(e)}">${esc(lab(e))}</span> <span class="sub">${esc(compName(e).slice(0, 22))}</span>`).join("<br>")
     + (ends.length > 2 ? `<br><span class="sub">+${ends.length - 2}</span>` : "");
   const st = !SIMRES ? "" : SIMRES.live.has(pid) ? '<span class="lv" title="live">●</span>' : SIMRES.gnd.has(pid) ? '<span class="gd" title="ground">⏚</span>' : "";
-  return `<tr class="click" data-pin="${esc(pid)}"><td class="code">${st} ${esc(pid.slice(pid.lastIndexOf("-") + 1))}</td><td class="fn">${esc(n.func || "")}</td>
+  return `<tr class="click" data-pin="${esc(pid)}"><td class="code">${st} ${esc(pid.slice(pid.lastIndexOf("-") + 1))}</td><td class="fn">${esc(n.func || "")} ${supplyTag(pid)}</td>
     <td>${pinColors(pid).map(chip).join(" ")}</td><td>${dest || '<span class="sub">—</span>'}</td></tr>`;
 }
 /* colours of the wires attached at this pin (not the whole circuit) */
@@ -1076,7 +1154,8 @@ function selectDevice(name) {
   sel = { id: codes[0], ends: [] }; hlEdges = new Set();
   const pages = [...new Set(codes.flatMap(id => G.components[id].pages))].sort((a, b) => a - b);
   let h = `<div class="card"><h2>${esc(name)}</h2><div class="name">${codes.map(id => `<span class="link" data-comp="${esc(id)}">${esc(id)}</span>`).join(", ")}</div>
-    <div class="kv"><div>pages</div><div>${pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>
+    <div class="kv">${whereHTML(codes.flatMap(id => G.components[id].where || []))}
+    <div>pages</div><div>${pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>
     ${(G.buses || []).filter(bs => bs.devices.includes(name)).length ? `<div>buses</div><div>${(G.buses || []).filter(bs => bs.devices.includes(name)).map(bs =>
       `${esc(bs.name)} <span class="sub">(${esc(bs.devices.filter(d => d !== name).slice(0, 3).join(", "))}${bs.devices.length > 4 ? "…" : ""})</span>`).join("<br>")}</div>` : ""}</div></div>`;
   for (const id of codes) {

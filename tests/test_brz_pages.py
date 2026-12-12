@@ -203,7 +203,8 @@ def test_buses_and_sources(tmp_path):
     from wired.build import build
     g = build(PDF, str(tmp_path), log=lambda *a: None)
     buses = {b["name"]: set(b["devices"]) for b in g["buses"]}
-    assert len(buses["CAN"]) == 12 and {"ECM", "Main Body ECU", "DLC3"} <= buses["CAN"]
+    assert len(buses["CAN"]) == 11 and {"ECM", "Main Body ECU", "DLC3", "Steering Sensor"} <= buses["CAN"]
+    assert "Rear Speed Sensor RH" not in buses["CAN"]        # RR+ reached only through disputed joint pin AD1-19
     lin = [d for n, d in buses.items() if n.startswith("LIN")]
     assert {"Certification ECU Assembly", "ID Code Box", "IGN1 Steering Lock Actuator Assembly"} in lin
     assert {"Main Body ECU", "Power Window Regulator Master Switch Assembly"} in lin
@@ -249,3 +250,17 @@ def test_regressions_dec12(tmp_path):
     assert "D5" in C["Main Body ECU (J/B)"]["device"]
     # bulbs / injectors are not relays
     assert "behavior" not in C["J1"]
+
+
+def test_locations(tmp_path):
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None)
+    C = g["components"]
+    w = C["A54"]["where"][0]                                 # park/neutral switch: engine compartment picture
+    assert w["page"] == 39 and w["area"] == "Engine Compartment" and abs(w["x"] - 290) < 6 and abs(w["y"] - 214) < 6
+    st = C["FUSE:ST"]["where"][0]
+    assert st["page"] == 24 and st["box"] == "Engine Room R/B" and st["what"] == "fuse slot"
+    assert C["FUSE:ECU IG1"]["where"][0]["page"] == 29                 # IP J/B fuse, rotated label
+    assert C["RELAY:ACC1"]["where"][0]["box"] == "Instrument Panel J/B Assembly"   # built into the J/B
+    assert C["GND:A1"]["where"][0]["page"] == 46 and C["AC1"]["where"][0]["what"] == "harness joint"
+    assert all(c.get("where") for c in C.values() if c["type"] in ("relay", "joint", "junction"))
