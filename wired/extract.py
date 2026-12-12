@@ -1617,8 +1617,10 @@ def extract_page(page, pno: int) -> dict:
             k = id(best)
             if k not in taken or taken[k][0] > bd:
                 taken[k] = (bd, ti, best.text)
+    func_pts = []
     for bd, ti, txt in taken.values():
         terminals[ti].extra["func"] = norm_dash(txt)
+    func_pts = [t.c for t in func_cands if id(t) in taken]
 
     # relay / switch internals (coil, contacts, wipers) -> state-dependent connectivity
     from .behavior import analyze
@@ -1671,6 +1673,85 @@ def extract_page(page, pno: int) -> dict:
             behaviors[conn]["tables"] = tables
     except Exception as ex:
         warnings.append(f"switch table analysis failed: {ex}")
+
+    # an LED / diode / resistor inside a device named by its own label ("SPORT", "Driver's Seat Belt") rather
+    # than "LED in Combination Meter Assembly"; a resistor wired only to such a labelled element shares its label
+    elem = {}                                   # connector -> (centre, host rect, kind word)
+    for t in terminals:
+        if t.extra.get("diode") or t.extra.get("resistor"):
+            e = elem.setdefault(t.connector, {"pts": [], "word": {"led": "LED", "diode": "Diode", "photodiode": "Photodiode",
+                                                                 "zener": "Zener diode"}.get(t.extra["sub"]) if t.extra.get("diode")
+                                              else {"resistor": "Resistor", "variable": "Variable resistor",
+                                                    "thermistor": "Thermistor", "tapped": "Tapped resistor"}[t.extra["sub"]]})
+            e["pts"].append(t.xy)
+    block_rects = [b["rect"] for b in boxes if b.get("block")]
+    dev_pins = [t for t in terminals if t.kind == "pin" and not t.extra.get("diode") and not t.extra.get("resistor")
+                and not t.extra.get("internal") and not t.extra.get("unnumbered")]
+    lab_lines = [l for l in read_name_lines(page)
+                 if _inside_any(l["c"], [b["rect"] for b in boxes], pad=0) and not _inside_any(l["c"], block_rects, pad=0.5)
+                 and not any(_dist(l["c"], q) < 1.0 for q in func_pts) and not l["text"].startswith("(")
+                 and not any(_rect_dist(t.xy, l["bbox"]) < 12 for t in dev_pins)]       # a pin's terminal name
+    # a label printed over two lines (rotated "Multi-information" / "Indicator Lamp"): lines touching side by side
+    merged, used = [], set()
+    for i, l in enumerate(lab_lines):
+        if i in used:
+            continue
+        grp, grew = [l], True
+        while grew:
+            grew = False
+            for j, m in enumerate(lab_lines):
+                if j not in used and j != i and m not in grp and m["dir"] == l["dir"] \
+                        and any(_bbox_gap(m["bbox"], g["bbox"]) < 2.5 for g in grp):
+                    grp.append(m); used.add(j); grew = True
+        used.add(i)
+        d = l["dir"]
+        grp.sort(key=lambda g: g["c"][0] * -d[1] + g["c"][1] * d[0])
+        xs = [v for g in grp for v in (g["bbox"][0], g["bbox"][2])]; ys = [v for g in grp for v in (g["bbox"][1], g["bbox"][3])]
+        merged.append({"text": " ".join(g["text"] for g in grp), "bbox": (min(xs), min(ys), max(xs), max(ys))})
+    cen = {c: ((sum(p[0] for p in e["pts"]) / len(e["pts"])), sum(p[1] for p in e["pts"]) / len(e["pts"])) for c, e in elem.items()}
+    near = lambda c, lab: _rect_dist(cen[c], lab["bbox"])
+    label_of_elem = {}
+    for li, lab in enumerate(merged):           # mutual nearest, within 14 pt
+        c = min(elem, key=lambda c: near(c, lab), default=None)
+        if c is None or near(c, lab) > 14:
+            continue
+        if min(range(len(merged)), key=lambda k: near(c, merged[k])) == li:
+            label_of_elem[c] = lab["text"]
+    # resistor in series with one labelled element only: the node between them holds nothing else
+    nb = defaultdict(set)
+    for w in wires:
+        nb[w.a].add(w.b); nb[w.b].add(w.a)
+    kind_of = {t.id: t.kind for t in terminals}
+
+    def reach(tid):                             # terminals on the same page net, through splices
+        out, st, seen = set(), [tid], {tid}
+        while st:
+            for y in nb[st.pop()]:
+                if y not in seen:
+                    seen.add(y)
+                    if kind_of.get(y) == "splice":
+                        st.append(y)
+                    else:
+                        out.add(y)
+        return out
+    for c, e in elem.items():
+        if c in label_of_elem or not c.startswith("RES:"):
+            continue
+        for pin in ("1", "2"):
+            other = reach(f"{c}-{pin}")
+            if len(other) == 1:
+                oc = next(iter(other)).rsplit("-", 1)[0]
+                if oc in label_of_elem and oc.startswith("DIODE:"):
+                    label_of_elem[c] = label_of_elem[oc]
+                    break
+    for t in terminals:
+        lab = label_of_elem.get(t.connector)
+        if lab:
+            host = t.extra["name"].split(" in ", 1)[1] if " in " in t.extra["name"] else ""
+            t.extra["name"] = f"{lab} {elem[t.connector]['word'].lower() if elem[t.connector]['word'] != 'LED' else 'LED'}" \
+                + (f" in {host}" if host else "")
+            t.extra["label"] = t.extra.get("label")
+            t.extra["elem_label"] = lab
 
     # components seen on this page (code -> name)
     comps = {}

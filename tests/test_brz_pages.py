@@ -446,3 +446,13 @@ def test_internal_blocks():
     def owner(pin):
         return {x for k in w for x in k if pin in k and x in ifs}
     assert owner("D7-37") and owner("D7-38") and not owner("D7-37") & owner("D7-38")
+
+
+def test_element_labels():
+    # an LED inside the meter takes its printed label; its series resistor (wired only to it) shares it
+    w, r = links(131)
+    names = {t["connector"]: t["extra"]["name"] for t in r["terminals"] if t["connector"].startswith(("DIODE:", "RES:"))}
+    assert "SPORT LED in Combination Meter Assembly" in names.values()
+    assert "SPORT resistor in Combination Meter Assembly" in names.values()
+    # elements with no label of their own, or on a shared node, keep the generic name
+    assert "Diode in Combination Meter Assembly" in names.values()

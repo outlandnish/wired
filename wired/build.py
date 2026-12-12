@@ -1092,6 +1092,8 @@ def clean_name(n):
     n = re.sub(r"\s+", " ", n).strip()
     n = re.sub(r"(['’])\s+s\b", r"\1s", n)
     n = re.sub(r"\b([A-Z])\. (?=[A-Z]\.)", r"\1.", n)
+    n = re.sub(r"\(\s*\*\s*(\d+)\s*\)", r"(*\1)", n)                 # "( * 1)" -> "(*1)"
+    n = re.sub(r"(\(\*\d+\)) (?=[^()]*\(\*\d+\))", r"\1 / ", n)     # variant names: "BRAKE (*1) / Brake (*2)"
     return n
 
 
