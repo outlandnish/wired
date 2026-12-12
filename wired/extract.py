@@ -208,11 +208,15 @@ def read_geometry(page):
     segs, blue, gray, short, outlined, tiny, hair = [], [], [], [], [], [], []
     global small_boxes
     small_boxes = []
+    body_poly.clear()
     for g in page.get_drawings():
         fill, col, w = g.get("fill"), g.get("color"), g.get("width") or 0
         r = tuple(g["rect"])
         if fill is not None and _close(fill, BLUE_FILL):
             blue.append(r)
+            ls = [it for it in g["items"] if it[0] == "l"]
+            if len(ls) > 4:            # notched / L-shaped body: keep its outline for "inside" tests
+                body_poly[r] = [(it[1].x, it[1].y) for it in ls]
         if fill is not None and _close(fill, GRAY_FILL):
             gray.append(r)
         if col is not None and 0.2 <= w < 0.5 and "s" in g["type"] and max(col) < 0.35 \
@@ -283,7 +287,9 @@ def read_geometry(page):
     # thick strokes entirely inside a component body are symbol art (bulbs, motors), not harness
     def _mid_inside(s, r, m=2.0):
         x, y = (s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2
-        return r[0] + m < x < r[2] - m and r[1] + m < y < r[3] - m
+        if not (r[0] + m < x < r[2] - m and r[1] + m < y < r[3] - m):
+            return False
+        return _in_poly((x, y), body_poly[r]) if r in body_poly else True
     segs = [s for s in segs if not (s.width >= 2 and any(_mid_inside(s, r) for r in bodies))]
     # diodes / LEDs: a small closed triangle (hatched) with the cathode bar at its tip. Leads run straight
     # through them; cut the leads at the symbol so the diode becomes a one-way two-pin part.
@@ -315,6 +321,19 @@ def read_geometry(page):
 
 
 diodes = []
+body_poly = {}
+
+
+def _in_poly(p, poly):
+    x, y, inside = p[0], p[1], False
+    for i in range(len(poly)):
+        (x1, y1), (x2, y2) = poly[i], poly[i - 1]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+
+DBG_PT = tuple(map(float, os.environ["WIRED_DBG_PT"].split(","))) if os.environ.get("WIRED_DBG_PT") else None
 
 
 def _find_ovals(page):
@@ -1146,7 +1165,10 @@ def extract_page(page, pno: int) -> dict:
                     term_segs.setdefault(len(terminals) - 1, set()).add(si)
                     continue
                 g = min(ground_texts, key=lambda t: _dist(p, t.c), default=None)
-                if g and _dist(p, g.c) < 16 and g.c[1] > p[1] - 2:
+                # ground labels sit in a triangle under the wire end; wires converging on one ground point
+                # sometimes stop at the start of their short diagonal into the triangle
+                if g and (_dist(p, g.c) < 16 and g.c[1] > p[1] - 2
+                          or _dist(p, g.c) < 42 and g.c[1] > p[1] + 8 and abs(g.c[0] - p[0]) < 32):
                     terminals.append(Terminal(f"GND:{g.text}", "ground", p, connector=f"GND:{g.text}"))
                     extra_terms.add(len(terminals) - 1)
                     term_segs.setdefault(len(terminals) - 1, set()).add(si)
@@ -1164,6 +1186,9 @@ def extract_page(page, pno: int) -> dict:
                     extra_terms.add(len(terminals) - 1)
                     term_segs.setdefault(len(terminals) - 1, set()).add(si)
         terms |= extra_terms
+        if DBG_PT and any(_pt_seg_dist(DBG_PT, segs[si].a, segs[si].b) < 2 for si in sids):   # WIRED_DBG_PT=x,y
+            print("group", [tuple(round(v) for v in (*segs[si].a, *segs[si].b)) + (segs[si].width,) for si in sids][:12],
+                  "terms", [terminals[k].id for k in terms])
         if not (real or any(terminals[k].kind in ("ground", "offpage") for k in terms)):
             continue
         if len(terms) < 2:
