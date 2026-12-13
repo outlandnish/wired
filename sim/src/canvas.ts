@@ -7,7 +7,10 @@ import { Dict, PASS, num, uniq, splitSystems } from "./util";
 const NOT_PARTS = new Set([...PASS, "meta"]);
 
 export interface CanvasSystem { name: string; pages: number[]; devices: string[] }
-export interface CanvasPin { id: string; pin: string; connector: string; name?: string; dir?: "in" | "out"; systems: string[] }
+export interface CanvasPin {
+  id: string; pin: string; connector: string; name?: string; dir?: "in" | "out"; systems: string[];
+  role?: string;                     // a relay's or switch's lead: coil, COM, NO, NC
+}
 export interface CanvasBlock {       // drawn inside a device: modelled, not drawn as pins
   block: string; drawings: string[];                       // "Diode"; its component ids, one per page drawn
   terminals: { pin: string; reaches: string[]; joins: string[] }[];   // device pins / other blocks' terminals on its node
@@ -61,10 +64,16 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
   const byDevice: Dict<any[]> = {};
   for (const c of comps) push(byDevice, deviceOf(c), c);
 
+  const sources = new Set(G.sources || []), adj: Dict<string[]> = {};
+  for (const e of E) { push(adj, e.a, e.b); push(adj, e.b, e.a); }
   const pinOf = (p: string, c: any): CanvasPin => {
     const n = N[p], r: CanvasPin = { id: p, pin: n.pin || "", connector: c.id, systems: sysOf(uniq((n.at || []).map((a: any) => a[0]))) };
-    const label = n.func || (n.sm && n.sm.symbol), dir = IO[((n.sm && n.sm.io) || "").toLowerCase()];
+    const label = n.func || (n.sm && n.sm.symbol), dir = IO[((n.sm && n.sm.io) || "").toLowerCase()], role = roleOf(c.behavior, r.pin);
     if (label) r.name = label;
+    if (role) r.role = role;
+    else if (r.pin.startsWith("*") && sources.has(p)) r.role = "+";
+    else if (r.pin.startsWith("*") && (adj[p] || []).length && adj[p].every(o => (N[o] || {}).kind === "ground")) r.role = "−";
+    if (n.kind === "ground") r.name = "ground";
     if (dir) r.dir = dir;
     return r;
   };
@@ -139,14 +148,34 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
       }),
     });
   }
+  // a lead the manual doesn't number, drawn again on another page (the battery's negative on pages 52, 61, 86, 90)
+  const lead: Dict<string> = {};
+  const endsOf: Dict<Set<string>> = {};
+  for (const n of nets) for (const e of n.ends) n.ends.forEach(o => { if (o !== e) (endsOf[e] ||= new Set()).add(o); });
+  const pagesOf = (p: string) => new Set((N[p].at || []).map((a: any) => a[0]));
+  for (const d of devices) {
+    const un = d.pins.filter(x => x.pin.startsWith("*"));
+    for (let i = 0; i < un.length; i++) for (const y of un.slice(i + 1)) {
+      const x = un[i], a = lead[x.id] || x.id, pa = pagesOf(a);
+      if (lead[y.id] || x.connector !== y.connector || [...pagesOf(y.id)].some(g => pa.has(g))) continue;
+      if (![...(endsOf[y.id] || [])].some(o => o !== a && (endsOf[a] || new Set()).has(o))) continue;
+      lead[y.id] = a;
+      const keptPin = d.pins.find(z => z.id === a) as CanvasPin;
+      keptPin.systems = uniq([...keptPin.systems, ...y.systems]).sort();
+    }
+    d.pins = d.pins.filter(x => !lead[x.id]);
+  }
+  const keep = (p: string) => lead[p] || p;
+  for (const n of nets) n.ends = uniq(n.ends.map(keep)).sort(num);
   const devOfPin: Dict<string> = {};
   for (const d of devices) for (const p of d.pins) devOfPin[p.id] = d.id;
 
   const byPair = new Map<string, { a: string; b: string; nets: number[]; drawings: number[][] }>();
   nets.forEach((net, ni) => {
-    const ends = net.ends, endSet = new Set(ends);
+    const ends = uniq(net.edges.flatMap(i => [E[i].a, E[i].b])).filter(isEnd).sort(num), endSet = new Set(ends);
     for (let k = 0; k < ends.length; k++) for (const o of ends.slice(k + 1)) {
-      const [a, b] = [ends[k], o];
+      const [a, b] = [keep(ends[k]), keep(o)].sort(num);
+      if (a === b) continue;
       const route = wiresBetween(E, net.edges, ends[k], o, endSet);
       if (!route.length) continue;
       const key = a + "\u0000" + b, l = byPair.get(key);
@@ -298,9 +327,22 @@ export function layoutInput(m: CanvasModel): LayoutInput {
   };
 }
 
-/* "1 +B2", or "A33-1 +B2" on a device with several connectors */
+function roleOf(b: any, pin: string): string {
+  if (!b) return "";
+  if ((b.coil || []).includes(pin)) return "coil";
+  for (const sw of b.switches || []) {
+    if (sw.common === pin) return "COM";
+    if ((sw.no || []).includes(pin)) return "NO";
+    if ((sw.nc || []).includes(pin)) return "NC";
+  }
+  return "";
+}
+
+/* "1 +B2", "A33-1 +B2" on a device with several connectors, "5 NO" on a relay; leads the manual doesn't number
+   (*p78T1, the extractor's id) show only their role or name */
 export function pinLabel(x: CanvasPin, withConnector: boolean): string {
-  return [withConnector ? `${x.connector}-${x.pin}` : x.pin, x.name].filter(Boolean).join(" ");
+  const num = x.pin.startsWith("*") ? "" : withConnector ? `${x.connector}-${x.pin}` : x.pin;
+  return [num, x.role, x.name].filter(Boolean).join(" ");
 }
 
 export function canvasModelJSON(G: Graph): string {

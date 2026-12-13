@@ -923,10 +923,19 @@ var WiredSim = (() => {
     };
     const byDevice = {};
     for (const c of comps) push(byDevice, deviceOf(c), c);
+    const sources = new Set(G.sources || []), adj = {};
+    for (const e of E) {
+      push(adj, e.a, e.b);
+      push(adj, e.b, e.a);
+    }
     const pinOf = (p, c) => {
       const n = N[p], r = { id: p, pin: n.pin || "", connector: c.id, systems: sysOf(uniq((n.at || []).map((a) => a[0]))) };
-      const label = n.func || n.sm && n.sm.symbol, dir = IO[(n.sm && n.sm.io || "").toLowerCase()];
+      const label = n.func || n.sm && n.sm.symbol, dir = IO[(n.sm && n.sm.io || "").toLowerCase()], role = roleOf(c.behavior, r.pin);
       if (label) r.name = label;
+      if (role) r.role = role;
+      else if (r.pin.startsWith("*") && sources.has(p)) r.role = "+";
+      else if (r.pin.startsWith("*") && (adj[p] || []).length && adj[p].every((o) => (N[o] || {}).kind === "ground")) r.role = "\u2212";
+      if (n.kind === "ground") r.name = "ground";
       if (dir) r.dir = dir;
       return r;
     };
@@ -1017,13 +1026,34 @@ var WiredSim = (() => {
         })
       });
     }
+    const lead = {};
+    const endsOf = {};
+    for (const n of nets) for (const e of n.ends) n.ends.forEach((o) => {
+      if (o !== e) (endsOf[e] || (endsOf[e] = /* @__PURE__ */ new Set())).add(o);
+    });
+    const pagesOf = (p) => new Set((N[p].at || []).map((a) => a[0]));
+    for (const d of devices) {
+      const un = d.pins.filter((x) => x.pin.startsWith("*"));
+      for (let i = 0; i < un.length; i++) for (const y of un.slice(i + 1)) {
+        const x = un[i], a = lead[x.id] || x.id, pa = pagesOf(a);
+        if (lead[y.id] || x.connector !== y.connector || [...pagesOf(y.id)].some((g) => pa.has(g))) continue;
+        if (![...endsOf[y.id] || []].some((o) => o !== a && (endsOf[a] || /* @__PURE__ */ new Set()).has(o))) continue;
+        lead[y.id] = a;
+        const keptPin = d.pins.find((z) => z.id === a);
+        keptPin.systems = uniq([...keptPin.systems, ...y.systems]).sort();
+      }
+      d.pins = d.pins.filter((x) => !lead[x.id]);
+    }
+    const keep = (p) => lead[p] || p;
+    for (const n of nets) n.ends = uniq(n.ends.map(keep)).sort(num);
     const devOfPin = {};
     for (const d of devices) for (const p of d.pins) devOfPin[p.id] = d.id;
     const byPair = /* @__PURE__ */ new Map();
     nets.forEach((net, ni) => {
-      const ends = net.ends, endSet = new Set(ends);
+      const ends = uniq(net.edges.flatMap((i) => [E[i].a, E[i].b])).filter(isEnd).sort(num), endSet = new Set(ends);
       for (let k = 0; k < ends.length; k++) for (const o of ends.slice(k + 1)) {
-        const [a, b] = [ends[k], o];
+        const [a, b] = [keep(ends[k]), keep(o)].sort(num);
+        if (a === b) continue;
         const route = wiresBetween(E, net.edges, ends[k], o, endSet);
         if (!route.length) continue;
         const key = a + "\0" + b, l = byPair.get(key);
@@ -1183,8 +1213,19 @@ var WiredSim = (() => {
       nets: m.nets.filter((n) => n.ends.length > 1).map((n) => n.ends)
     };
   }
+  function roleOf(b, pin) {
+    if (!b) return "";
+    if ((b.coil || []).includes(pin)) return "coil";
+    for (const sw of b.switches || []) {
+      if (sw.common === pin) return "COM";
+      if ((sw.no || []).includes(pin)) return "NO";
+      if ((sw.nc || []).includes(pin)) return "NC";
+    }
+    return "";
+  }
   function pinLabel(x, withConnector) {
-    return [withConnector ? `${x.connector}-${x.pin}` : x.pin, x.name].filter(Boolean).join(" ");
+    const num2 = x.pin.startsWith("*") ? "" : withConnector ? `${x.connector}-${x.pin}` : x.pin;
+    return [num2, x.role, x.name].filter(Boolean).join(" ");
   }
   function canvasModelJSON(G) {
     return JSON.stringify(canvasModel(G));

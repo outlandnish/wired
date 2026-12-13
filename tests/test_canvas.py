@@ -201,3 +201,19 @@ def test_brz_meter_inside(brz):
                    if g["nodes"][v].get("connector") in host}
         for d in touched:
             assert not [e for e in n["ends"] if own.get(e) != d] or any(own.get(e) == d for e in n["ends"]), (d, n["ends"])
+
+
+def test_brz_pin_labels(brz):
+    import json
+    from wired.sim import _Engine
+    g, m = brz
+    roles = {d["id"]: [x.get("role", "") for x in d["pins"]] for d in m["devices"]}
+    assert roles["HORN relay"] == ["coil", "coil", "COM", "NO"]
+    assert sorted(roles["A DR LOCK/SET relay"]) == ["COM", "NC", "NO", "coil", "coil"]
+    assert roles["Battery"] == ["+", "−"]                      # its negative, drawn on four pages, is one lead
+    # no label shows the extractor's id for a lead the manual doesn't number (*p78T1)
+    e = _Engine.of(g)
+    with e._lock:
+        shown = json.loads(e.ctx.eval("JSON.stringify(WiredSim.canvasModel(M.G).devices.flatMap(d => "
+                                      "d.pins.map(x => WiredSim.pinLabel(x, d.connectors.length > 1))))"))
+    assert not [s for s in shown if "*" in s]
