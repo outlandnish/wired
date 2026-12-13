@@ -103,7 +103,7 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
   lists every device pin the circuit reaches, the wire colors, and the in-line/J/B connectors it passes through.
 - **Component view:** every pin with its destination, function and supply class, harness/ground location
   from the legend tables, and **in car**: where the part sits (see Locations below).
-- **Canvas view** (toggle in the toolbar): an overview of the car's systems, one box each (systems drawn on the
+- **Graph view** (the default; **Page / Graph** toggle in the toolbar): an overview of the car's systems, one box each (systems drawn on the
   same pages share a box), joined where wires run between them; click a box to open that system. Laid out
   automatically (elkjs, in a Web Worker) in well under a second.
   - One box per device (the ECM's A33–A36 are one box) with its external pins only; blocks drawn inside a
@@ -122,7 +122,7 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
     with no feed dimmed.
   - **show on page** in the inspector opens the source drawing at that pin, marked.
 - **Vehicle options** (header): pick A/T or M/T, with or without Smart Entry, Automatic or Manual A/C, and
-  so on (19 options read from the manual), and wires for other variants are hidden from traces and the canvas.
+  so on (19 options read from the manual), and wires for other variants are hidden from traces and the graph.
   Wires carry their option tags (`(∗2)`, `(A/T)`, `(M/T)`), resolved through each page's `∗n :` legend, and
   whole pages inherit their system's variant ("Starting (w/o Smart Entry & Start System)"); systems that don't
   apply to your car are left out of the canvas's system list.
@@ -168,8 +168,9 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
   power (state buttons, driver inputs, what's live; the state shows beside it), questions (count badge) and
   vehicle options (count badge). The inspector on the right folds away (**Inspector ⟩**).
   Use `←`/`→` to change page and `/` to search.
-- Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`; the canvas keeps its view in the address bar
-  (`?view=canvas&focus=A33-1&fview=power&state=ON`), so links share a view and Back steps back through it.
+- Deep links: the graph keeps its view in the address bar (`?focus=A33-1&fview=power&state=ON`), so links share
+  a view and Back steps back through it; `?page=302` (or `?view=page`) opens a page, and `?comp=RELAY:HORN` /
+  `?pin=A49-2` open that part or pin. Switching between Page and Graph carries the selection across.
 
 **CLI**
 ```

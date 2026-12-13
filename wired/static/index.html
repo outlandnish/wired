@@ -218,9 +218,9 @@
 <main>
   <section id="center">
     <div id="toolbar">
+      <span class="seg"><button id="mPage">Page</button><button id="mCanvas" class="on">Graph</button></span>
       <button id="prev">‹</button><button id="next">›</button>
       <span class="code" id="pno"></span>
-      <span class="seg"><button id="mPage" class="on">Page</button><button id="mCanvas">Canvas</button></span>
       <span id="cvFocus" hidden><button id="cvBack" title="Back to the whole car (Esc)">← Whole car</button>
         <span class="seg"><button data-view="signal">Signal</button><button data-view="power">Power</button><button data-view="bus">Bus</button></span>
         <span id="cvTitle"></span></span>
@@ -269,8 +269,6 @@ function setOvr(key, val) {
   updateOptsBtn(); refreshAll();
 }
 let STATE = null;
-try { STATE = localStorage.getItem("wired-state") || null; } catch (e) {}
-if (STATE === "RUN") STATE = "ON";                 // "Running" is no longer offered
 /* driver inputs (brake pedal, doors, light switch...): settings you pick; each becomes switch overrides */
 let INPUTS = {};
 try { INPUTS = JSON.parse(localStorage.getItem("wired-inputs") || "{}"); } catch (e) { INPUTS = {}; }
@@ -777,6 +775,7 @@ function selectPin(nid, stay) {
   const onPage = n.at.find(a => a[0] === cur);
   if (SILENT) return;
   if (mode === "canvas") { Canvas.focus(nid); return; }
+  pageSel = nid;
   if (!stay || !onPage) showPage((n.at.find(a => pgs.includes(a[0])) || n.at[0])[0]);
   else drawOverlay();
 }
@@ -834,6 +833,7 @@ function selectComp(id) {
   const first = c.pages[0];
   if (SILENT) { if (mode === "page") drawOverlay(); return; }
   if (mode === "canvas") { Canvas.focus(id); return; }
+  pageSel = id;
   if (!c.pages.includes(cur) && first) showPage(first); else drawOverlay();
 }
 
@@ -927,7 +927,11 @@ function faceHTML(c, hl) {
     <div class="face"><svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg></div>`;
 }
 let mode = "page";
+/* switching views carries the selection: a pin or part picked on a page opens in the graph; the graph's pin or
+   device opens on its page (a system: its first page) */
+let pageSel = null;
 function setMode(m) {
+  const from = mode;
   mode = m;
   for (const [b, v] of [["#mPage", "page"], ["#mCanvas", "canvas"]]) $(b).classList.toggle("on", m === v);
   $("#scroll").style.display = m === "page" ? "" : "none";
@@ -935,8 +939,18 @@ function setMode(m) {
   for (const id of ["#prev", "#next", "#pno", "#ptitle"]) $(id).style.display = m === "page" ? "" : "none";
   for (const id of ["#cvFocus"]) $(id).style.display = m === "canvas" ? "" : "none";
   $("#pageTools").style.display = m === "page" ? "" : "none";
-  if (m === "canvas") showCanvas();
-  else drawOverlay();
+  if (m === "canvas") {
+    showCanvas();
+    if (Canvas.ready && pageSel) Canvas.focus(pageSel);
+    if (Canvas.ready) pageSel = null;
+  } else if (from === "canvas" && Canvas.focused) {
+    const f = Canvas.focused, sys = f.isGroup && systemsList().find(([n]) => n === f.seed);
+    if (sys) showPage(sys[1][0]);
+    else if (!f.isGroup) showOnPage(G.nodes[f.seed] ? f.seed : (Object.values(G.components).find(c => (c.name || c.id) === f.seed) || {}).id);
+    else showPage(cur);
+  } else showPage(cur, true);
+  if (m === "page") try { history.replaceState(null, "", "?view=page&page=" + cur); } catch (e) {}
+  else pushView(true);
   fillSystems();
 }
 /* Systems: on the canvas, highlight a subsystem or open a network; on a page, go to the system's first page */
@@ -994,16 +1008,16 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") document.que
 function setInspector(show) {
   $("main").classList.toggle("noinsp", !show);
   $("#inspToggle").textContent = show ? "Inspector ⟩" : "⟨ Inspector";
-  try { localStorage.setItem("wired-insp", show ? "1" : "0"); } catch (e) {}
 }
 $("#inspToggle").onclick = () => setInspector($("main").classList.contains("noinsp"));
-try { setInspector(localStorage.getItem("wired-insp") !== "0"); } catch (e) {}
+setInspector(false);                             // starts hidden
 
-/* the canvas view in the address bar: ?view=canvas&focus=<pin, device, bus or system>&fview=power&state=ON.
+/* the graph view in the address bar: ?focus=<pin, device, bus or system>&fview=power&state=ON (the graph is the
+   default view; ?view=page or ?page=N opens a page).
    Focus and highlight changes are pushed, so Back steps back through them; power state changes replace. */
 let restoring = false;
 function canvasUrl() {
-  const q = new URLSearchParams({ view: "canvas" }), f = Canvas.focused;
+  const q = new URLSearchParams(), f = Canvas.focused;
   if (f) { q.set("focus", f.seed); if (f.view !== "signal" && !f.isGroup) q.set("fview", f.view); }
   if (STATE) q.set("state", STATE);
   return "?" + q;
@@ -1011,14 +1025,14 @@ function canvasUrl() {
 function pushView(replace = false) {
   if (restoring || mode !== "canvas" || !Canvas.ready) return;
   const u = canvasUrl();
-  if (u !== location.search) try { history[replace ? "replaceState" : "pushState"]({ canvas: true }, "", u); } catch (e) {}
+  if (u !== (location.search || "?")) try { history[replace ? "replaceState" : "pushState"]({ canvas: true }, "", u); } catch (e) {}
 }
 async function applyView(q) {
   restoring = true;
   try {
     const st = q.get("state") === "RUN" ? "ON" : q.get("state") || null;
     if (st !== STATE) { STATE = st; SIM = !!st; refreshAll(); renderPower(); }
-    const seed = q.get("focus") || q.get("lit");               // lit=<system>: older links, now the system view
+    const seed = q.get("focus") || q.get("lit") || q.get("pin") || q.get("comp");   // lit=, pin=, comp=: older links
     if (!seed) { Canvas.unfocus(); return; }
     await Canvas.focus(seed, q.get("fview") || "signal");
     // the inspector follows (quietly: the canvas is already focused)
@@ -1057,7 +1071,9 @@ function showCanvas() {
     fillSystems();
     restoring = false;
     try { history.replaceState({ canvas: true }, "", "?" + asked); } catch (e) {}
-    if (asked.get("focus") || asked.get("lit") || asked.get("state")) applyView(asked).then(() => pushView(true));
+    if (["focus", "lit", "pin", "comp", "state"].some(k => asked.get(k))) applyView(asked).then(() => pushView(true));
+    else if (pageSel) Canvas.focus(pageSel);
+    pageSel = null;
   },
     e => { $("#canvas").textContent = "layout failed: " + e.message; });
 }
@@ -1092,7 +1108,6 @@ function inputsHTML() {
 const STATES = [["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"]];
 function setState(v) {
   SIM = !!v; STATE = v;
-  try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
   refreshAll(); renderPower(); pushView(true);
 }
 function renderPower() {
@@ -1216,8 +1231,9 @@ function selectDevice(name) {
   $("#insp").innerHTML = h;
   bindInsp();
   if (SILENT) return;
-  if (mode === "canvas") Canvas.focus(codes[0]);
-  else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
+  if (mode === "canvas") { Canvas.focus(codes[0]); return; }
+  pageSel = codes[0];
+  if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
 }
 
 
@@ -1285,10 +1301,13 @@ Backend.init().then(g => {
   if (STATE) { SIM = true; runSim(); }
   fillSystems(); fillParts(); renderPower(); renderQuestions(); updateOptsBtn();
   const want = new URLSearchParams(location.search);
-  if (want.get("view") === "canvas") setMode("canvas");
-  if (want.get("comp")) selectComp(want.get("comp"));
-  else if (want.get("pin")) selectPin(want.get("pin"));
-  else showPage(+(want.get("page") || pages[0]));
+  cur = +(want.get("page") || pages[0]);
+  if (want.get("view") === "page" || want.get("page")) {
+    setMode("page");
+    if (want.get("comp")) selectComp(want.get("comp"));
+    else if (want.get("pin")) selectPin(want.get("pin"));
+    else showPage(cur);
+  } else setMode("canvas");
 });
 </script>
 </body>
