@@ -26,8 +26,9 @@ is uploaded. A progress bar shows what it's reading and roughly how long is left
 against 11 s with `wired build`. The result, the PDF and your answers stay in the browser, so the next visit opens
 straight away; **read again** applies your colour answers, **open another** starts over.
 
-Pyodide and the PyMuPDF wheel load from jsDelivr by default; `--vendor DIR` copies them in instead (from
-`npm install pyodide@0.27.7 pymupdf-node`), so the site needs nothing from elsewhere (about 31 MB). The browser
+Pyodide and the PyMuPDF wheel load from jsDelivr by default; `--vendor` downloads them once from the npm
+registry (no npm needed) and copies them in, so the site needs nothing from elsewhere (about 31 MB);
+`--vendor DIR` copies them from a folder instead. The browser
 build of PyMuPDF is 1.26, older than the one `uv` installs; the reading gives the same graph with either.
 PyMuPDF is AGPL-licensed, so a public site serving it should publish its source.
 
@@ -112,7 +113,7 @@ wired audit  out/graph.json             # cross-page checks (colours, faces, kno
 wired diff   old.json new.json          # connections lost / gained between two builds
 wired protects FUSE [--all-on]          # what loses its feed if a fuse blows
 wired network                           # buses, who's on them, gateways
-wired webapp site/ [--vendor DIR]       # the viewer as static files that read the PDF in the browser
+wired webapp site/ [--vendor [DIR]]     # the viewer as static files that read the PDF in the browser
 wired query  out/graph.json RELAY:HORN  # every pin of a component and where it goes
 wired query  out/graph.json A49-2       # one circuit: colors, pass-throughs, destinations, pages
 wired debug  manual.pdf 302             # page302_debug.png with the extraction drawn on top

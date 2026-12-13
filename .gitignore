@@ -6,3 +6,4 @@ manuals/
 *_debug.png
 .pytest_cache/
 node_modules/
+site/

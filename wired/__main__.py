@@ -59,7 +59,9 @@ def main(argv=None):
     pr.add_argument("--input", action="append", default=[], help='a driver input, e.g. "lights=Head" (repeatable)')
     pr.add_argument("--all-on", action="store_true", help="with everything switched on (lights, wipers, fogs, horn...)")
     wa = sub.add_parser("webapp", help="the viewer as static files: reads the PDF in the browser, no server")
-    wa.add_argument("out"); wa.add_argument("--vendor", help="a folder with Pyodide and a PyMuPDF wasm wheel to include")
+    wa.add_argument("out")
+    wa.add_argument("--vendor", nargs="?", const="download", help="include Pyodide and the PyMuPDF wasm wheel in the "
+                    "site: downloaded (no folder given) or copied from a folder")
     nw = sub.add_parser("network", help="the buses, who is on them, and the gateways between them")
     nw.add_argument("graph", nargs="?", default="out/graph.json")
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")

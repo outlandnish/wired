@@ -2,9 +2,10 @@
 no Python server behind it. You open a wiring diagram PDF in the page and it's read in your browser by this same
 package, running in Pyodide with PyMuPDF compiled to WebAssembly (wired/static/worker.js). Nothing is uploaded.
 
-By default Pyodide and the PyMuPDF wheel load from jsDelivr. With --vendor DIR they're copied in from DIR
-(pyodide.js, pyodide.asm.js, pyodide.asm.wasm, python_stdlib.zip, pyodide-lock.json and a pymupdf-*-pyodide_*.whl,
-e.g. from `npm install pyodide@0.27.7 pymupdf-node`), so the site needs nothing from elsewhere.
+By default Pyodide and the PyMuPDF wheel load from jsDelivr. With --vendor they're downloaded once from the npm
+registry (into ~/.cache/wired/vendor) and copied into the site, so it needs nothing from elsewhere; --vendor DIR
+copies them from DIR instead (pyodide.js, pyodide.asm.js, pyodide.asm.wasm, python_stdlib.zip, pyodide-lock.json
+and a pymupdf-*-pyodide_*.whl, e.g. from `npm install pyodide@0.27.7 pymupdf-node`).
 
 PyMuPDF is AGPL-licensed: a site that serves it should publish its source (this repository).
 """
@@ -18,6 +19,33 @@ import shutil
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 PYODIDE_FILES = ("pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json")
+
+
+# the versions the in-browser reading is tested with (the PyMuPDF wheel is built for this Pyodide)
+NPM = [("pyodide", "0.27.7"), ("pymupdf-node", "0.0.5")]
+
+
+def fetch_vendor(log=print):
+    """Download Pyodide and the PyMuPDF wasm wheel from the npm registry (no npm needed) into a cache folder."""
+    import tarfile
+    import urllib.request
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "wired", "vendor")
+    for name, ver in NPM:
+        dst = os.path.join(cache, f"{name}-{ver}")
+        if os.path.isdir(dst):
+            continue
+        url = f"https://registry.npmjs.org/{name}/-/{name}-{ver}.tgz"
+        log(f"downloading {url}")
+        tgz = dst + ".tgz"
+        os.makedirs(cache, exist_ok=True)
+        urllib.request.urlretrieve(url, tgz)
+        with tarfile.open(tgz) as t:
+            try:
+                t.extractall(dst, filter="data")
+            except TypeError:                       # Python < 3.12
+                t.extractall(dst)
+        os.remove(tgz)
+    return cache
 
 
 def main(out, vendor=None, log=print):
@@ -34,13 +62,16 @@ def main(out, vendor=None, log=print):
     with open(os.path.join(out, "wired-py.json"), "w") as fh:
         json.dump(src, fh)
     cfg = {}
+    if vendor == "download":
+        vendor = fetch_vendor(log)
     if vendor:
         dst = os.path.join(out, "pyodide")
         os.makedirs(dst, exist_ok=True)
         for f in PYODIDE_FILES:
             hit = glob.glob(os.path.join(vendor, "**", f), recursive=True)
             if not hit:
-                raise SystemExit(f"--vendor: {f} not found under {vendor}")
+                raise SystemExit(f"--vendor: {f} not found under {vendor}. Use --vendor with no folder to download "
+                                 f"Pyodide and PyMuPDF, or `npm install pyodide@0.27.7 pymupdf-node` there first.")
             shutil.copy(hit[0], os.path.join(dst, f))
         wheels = glob.glob(os.path.join(vendor, "**", "pymupdf-*pyodide*.whl"), recursive=True)
         if not wheels:
