@@ -45,7 +45,9 @@ Claude Code:
 ```
 claude mcp add wired -- uv run --directory ~/dev/wired python -m wired mcp
 ```
-Claude Desktop (`claude_desktop_config.json`, with your own path; `uv` may need its full path too):
+Claude Desktop (Settings → Developer → Edit Config; your own paths, and `uv`'s full path from `which uv`, since
+the app doesn't use your shell's PATH). Node is found on its own (nvm, Volta, fnm, asdf, mise, Homebrew); set
+`"env": {"WIRED_NODE": "/path/to/node"}` if it isn't:
 ```json
 { "mcpServers": { "wired": { "command": "uv",
     "args": ["run", "--directory", "/Users/you/dev/wired", "python", "-m", "wired", "mcp"] } } }

@@ -15,8 +15,11 @@ def test_sim_js_is_built_from_the_typescript(tmp_path):
     if not shutil.which("node") or not os.path.exists(esbuild):
         pytest.skip("node / sim's dev dependencies not installed (cd sim && npm install)")
     out = tmp_path / "sim.js"
-    subprocess.run([esbuild, "src/index.ts", "--bundle", "--format=iife", "--global-name=WiredSim",
-                    "--target=es2019", f"--outfile={out}"], cwd=SIM, check=True, capture_output=True)
+    try:
+        subprocess.run([esbuild, "src/index.ts", "--bundle", "--format=iife", "--global-name=WiredSim",
+                        "--target=es2019", f"--outfile={out}"], cwd=SIM, check=True, capture_output=True)
+    except OSError as e:                  # node_modules installed for another OS (a Mac's, read from a Linux VM)
+        pytest.skip(f"esbuild in sim/node_modules doesn't run here: {e}")
     with open(os.path.join(ROOT, "wired", "static", "sim.js")) as f:
         assert f.read() == out.read_text(), "wired/static/sim.js is stale: cd sim && npm run build"
 

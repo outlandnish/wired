@@ -26,13 +26,43 @@ def _stale():
     return any(os.path.getmtime(p) > built for p in srcs if os.path.exists(p))
 
 
-def ensure_built():
+def _version(node):
+    try:
+        out = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=10).stdout
+        return tuple(int(x) for x in out.strip().lstrip("v").split(".")[:3])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ()
+
+
+def find_node():
+    """Node 18 or newer: $WIRED_NODE, then PATH, then the usual install places. Apps like Claude Desktop start
+    servers without your shell's PATH, so nvm / Volta / fnm / asdf / Homebrew installs are looked for directly."""
+    home = os.path.expanduser("~")
+    cands = [os.environ.get("WIRED_NODE"), shutil.which("node")]
+    pats = [".nvm/versions/node/*/bin/node", ".volta/bin/node", ".local/share/fnm/node-versions/*/installation/bin/node",
+            "Library/Application Support/fnm/node-versions/*/installation/bin/node", ".asdf/installs/nodejs/*/bin/node",
+            ".local/share/mise/installs/node/*/bin/node", ".nodenv/versions/*/bin/node"]
+    for pat in pats:
+        cands += glob.glob(os.path.join(home, pat))
+    cands += ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
+    best = None
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            v = _version(c)
+            if v >= (18,) and (best is None or v > best[0]):
+                best = (v, c)
+    return best[1] if best else None
+
+
+def ensure_built(node):
     """Build the server bundle if needed (npm install the first time). Returns an error message or None."""
     if not _stale():
         return None
-    npm = shutil.which("npm")
+    bindir = os.path.dirname(node)
+    npm = os.path.join(bindir, "npm") if os.path.exists(os.path.join(bindir, "npm")) else shutil.which("npm")
     if not npm:
-        return "npm isn't installed; it's needed once to build the server (Node 18 or newer)"
+        return "npm isn't installed next to node; it's needed once to build the server (or: cd sim && npm install && npm run build:mcp)"
+    os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", "")   # npm runs node by name
     if not os.path.exists(os.path.join(SIM, "node_modules", "@modelcontextprotocol")):
         _say("installing the server's dependencies (once)")
         r = subprocess.run([npm, "install", "--no-audit", "--no-fund"], cwd=SIM, stdout=sys.stderr, stderr=sys.stderr)
@@ -52,15 +82,16 @@ def find_graph(path):
 
 
 def main(graph="out/graph.json"):
-    node = shutil.which("node")
+    node = find_node()
     if not node:
-        _say("Node isn't installed (version 18 or newer is needed)")
+        _say("can't find Node 18 or newer (looked on PATH, nvm, Volta, fnm, asdf, mise, Homebrew); "
+             "set WIRED_NODE to its full path in the server's env")
         return 1
     g = find_graph(graph)
     if not g:
         _say(f"no graph at {graph}; build one first: python -m wired build manuals/<manual>.pdf")
         return 1
-    err = ensure_built()
+    err = ensure_built(node)
     if err:
         _say(err)
         return 1
