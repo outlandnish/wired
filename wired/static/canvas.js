@@ -7,7 +7,7 @@ const Canvas = (() => {
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, car, input, mainLayout, focused = null, layout, svg, scene, zoom, badge, labels;
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
-  let pinNets = {}, devPins = {}, devices = [], wires = [], junctions = [], bundles = [], summarised = new Set(), pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
+  let pinNets = {}, mainNets = {}, devPins = {}, devices = [], wires = [], junctions = [], bundles = [], summarised = new Set(), pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
   const visible = (b, v) => b.x < v.x1 && b.x + b.w > v.x0 && b.y < v.y1 && b.y + b.h > v.y0;
   const bbox = pts => {
@@ -23,7 +23,8 @@ const Canvas = (() => {
     for (const s of model.systems) systemOf[s.name] = { devices: new Set(s.devices), pages: new Set(s.pages) };
     pinIds = new Set(model.devices.flatMap(d => d.pins.map(x => x.id)));
     input = WiredSim.layoutInput(model);
-    input.nets.forEach((ends, i) => ends.forEach(p => (pinNets[p] ||= []).push(i)));      // the worker's net numbers
+    mainNets = netNumbers(input);
+    pinNets = mainNets;
     for (const d of model.devices) {
       devPins[d.id] = d.pins.map(x => x.id);
       for (const id of [...d.connectors, ...d.pins.map(x => x.id), ...d.inside.flatMap(b => b.drawings)]) deviceOf[id] = d.id;
@@ -70,6 +71,7 @@ const Canvas = (() => {
     progress(null);
     mainLayout = r.layout;
     focused = null;
+    pinNets = mainNets;
     hooks.onFocus(null);
     show(r.layout, false);
     badge.text(r.cached ? "layout from cache" : `layout ${r.ms} ms`);
@@ -85,6 +87,7 @@ const Canvas = (() => {
     if (!f.input.devices.length) return;
     const r = await Backend.layout(f.input, "focus");
     focused = { seed: id, view: f.view, title: f.title, buses: f.buses, isBus };
+    pinNets = netNumbers(f.input);
     hooks.onFocus(focused);
     selected = selectedDevice = null; selNets = new Set();
     show(r.layout, false);
@@ -96,6 +99,7 @@ const Canvas = (() => {
     if (!focused) return;
     const seed = focused.seed;
     focused = null;
+    pinNets = mainNets;
     hooks.onFocus(null);
     show(mainLayout, false);
     if (!(graph.buses || []).some(b => b.name === seed)) select(seed, true);
@@ -157,11 +161,13 @@ const Canvas = (() => {
   const pinLit = x => !lit || x.systems.includes(lit);
   const wireLit = w => !lit || w.link.pages.some(p => sys().pages.has(p));
   // a wire is on a net of the pin, or of any pin of the device (every branch, past junctions and hubs)
+  // pin -> the worker's net numbers for the layout shown (a focused view numbers its own)
+  function netNumbers(inp) { const by = {}; inp.nets.forEach((ends, i) => ends.forEach(p => (by[p] ||= []).push(i))); return by; }
   const netsOf = (id, isPin) => !id ? new Set() : new Set((isPin ? [id] : (devPins[id] || [])).flatMap(p => pinNets[p] || []));
   let selNets = new Set(), hoverNets = new Set();
   const wireSel = w => !focused && selNets.has(w.net);         // a focused view numbers its own nets
   // idle wires are one quiet grey; selection, hover and a highlighted subsystem show their real colours
-  const coloured = w => !!focused || wireSel(w) || hoverNets.has(w.net) || (!!lit && wireLit(w));
+  const coloured = w => wireSel(w) || hoverNets.has(w.net) || (!focused && !!lit && wireLit(w));
 
   /* wires between regions, counted by net: the overview's bundles */
   function regionBundles() {
