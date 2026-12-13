@@ -247,3 +247,20 @@ def test_brz_focused_views(brz):
     for f in (p, b, s):                                       # every net is drawn between pins that are shown
         shown = {x["id"] for d in f["input"]["devices"] for x in d["pins"]}
         assert all(set(n) <= shown and len(n) > 1 for n in f["input"]["nets"])
+
+
+def test_brz_system_view(brz):
+    import json
+    from wired.sim import _Engine
+    g, m = brz
+    e = _Engine.of(g)
+    with e._lock:
+        f = json.loads(e.ctx.eval("(() => { const m = WiredSim.canvasModel(M.G), car = WiredSim.car(M.G);"
+                                  "return JSON.stringify(WiredSim.focusInput(m, car, 'Horn', 'system')); })()"))
+    horn = next(s for s in m["systems"] if s["name"] == "Horn")
+    assert {d["id"] for d in f["input"]["devices"]} <= set(horn["devices"])
+    assert {"HORN relay", "High Pitched Horn Assembly"} <= {d["id"] for d in f["input"]["devices"]}
+    pins = {p["id"]: p for d in m["devices"] for p in d["pins"]}
+    shown = [p["id"] for d in f["input"]["devices"] for p in d["pins"]]
+    assert all("Horn" in pins[p]["systems"] for p in shown)          # only pins drawn on the horn's pages
+    assert f["input"]["nets"] and all(len(n) > 1 and set(n) <= set(shown) for n in f["input"]["nets"])

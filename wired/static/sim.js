@@ -1254,7 +1254,14 @@ var WiredSim = (() => {
       ends.forEach((p) => pins.add(p));
     };
     let title = "";
-    if (view === "bus") {
+    if (view === "system") {
+      const sys = m.systems.find((x) => x.name === seed);
+      if (sys) {
+        const on = new Set(m.devices.filter((d) => sys.devices.includes(d.id)).flatMap((d) => d.pins.filter((x) => x.systems.includes(seed)).map((x) => x.id)));
+        on.forEach((p) => (netsOf[p] || []).forEach((i) => take(i, (q) => on.has(q))));
+        title = `${seed} \xB7 ${uniq([...pins].map((p) => devOf[p])).length} devices`;
+      }
+    } else if (view === "bus") {
       const bus = (car2.G.buses || []).find((b) => b.name === seed) || (car2.G.buses || []).find((b) => buses.includes(b.name));
       if (bus) {
         const on = new Set([...bus.pins, ...bus.odd || []].filter((p) => devOf[p]));
@@ -1299,7 +1306,7 @@ var WiredSim = (() => {
     if (!isDevice && devOf[seed]) pins.add(seed);
     const devices = uniq([...pins].map((p) => devOf[p]).filter(Boolean));
     return {
-      input: { devices: devices.map((d) => layoutDevice(byId[d], pins)), nets: [...used].sort((a, b) => a - b).map((i) => nets[i].filter((p) => pins.has(p))) },
+      input: { devices: devices.map((d) => layoutDevice(byId[d], pins)), nets: [...used].sort((a, b) => a - b).map((i) => nets[i].filter((p) => pins.has(p))).filter((n) => n.length > 1) },
       title: title.trim(),
       view,
       buses

@@ -1,13 +1,13 @@
 /* Focused views: the few devices and wires behind one signal, one power feed or one bus, laid out on their own
    instead of the whole car. focusInput(model, car, seed, view) -> {input (for the layout worker), title, buses}.
-   seed: an external pin, a device id, or (bus view) a bus name. */
+   seed: an external pin, a device id, or a bus name (bus view) or system name (system view). */
 
 import { CanvasModel } from "./canvas";
 import { LayoutInput, layoutDevice } from "./canvas";
 import { Car } from "./query";
 import { Dict, uniq } from "./util";
 
-export type FocusView = "signal" | "power" | "bus";
+export type FocusView = "signal" | "power" | "bus" | "system";
 export interface Focus { input: LayoutInput; title: string; view: FocusView; buses: string[] }
 
 export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusView, hops = 1): Focus {
@@ -26,7 +26,15 @@ export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusVi
   };
   let title = "";
 
-  if (view === "bus") {
+  if (view === "system") {
+    // its devices, the pins drawn on its pages, and the wires between them
+    const sys = m.systems.find(x => x.name === seed);
+    if (sys) {
+      const on = new Set(m.devices.filter(d => sys.devices.includes(d.id)).flatMap(d => d.pins.filter(x => x.systems.includes(seed)).map(x => x.id)));
+      on.forEach(p => (netsOf[p] || []).forEach(i => take(i, q => on.has(q))));
+      title = `${seed} · ${uniq([...pins].map(p => devOf[p])).length} devices`;
+    }
+  } else if (view === "bus") {
     const bus = (car.G.buses || []).find((b: any) => b.name === seed) || (car.G.buses || []).find((b: any) => buses.includes(b.name));
     if (bus) {
       const on = new Set<string>([...bus.pins, ...(bus.odd || [])].filter((p: string) => devOf[p]));
@@ -68,7 +76,7 @@ export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusVi
 
   const devices = uniq([...pins].map(p => devOf[p]).filter(Boolean));
   return {
-    input: { devices: devices.map(d => layoutDevice(byId[d], pins)), nets: [...used].sort((a, b) => a - b).map(i => nets[i].filter(p => pins.has(p))) },
+    input: { devices: devices.map(d => layoutDevice(byId[d], pins)), nets: [...used].sort((a, b) => a - b).map(i => nets[i].filter(p => pins.has(p))).filter(n => n.length > 1) },
     title: title.trim(), view, buses,
   };
 }

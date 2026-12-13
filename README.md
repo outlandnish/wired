@@ -113,8 +113,8 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
     several pins of one device branches at a junction dot.
   - Zoomed out, regions collapse to cards joined by bundles; zoom in or click a card to open them.
   - Wires are grey until you point at or select something: the whole net then shows its real colours.
-  - **Systems** (header): pick a subsystem to highlight it; **Networks** opens a bus. In page view it goes to the
-    system's first page.
+  - **Systems** (header): pick a subsystem to see only its devices, the pins drawn on its pages and the wires
+    between them; **Networks** opens a bus the same way. In page view it goes to the system's first page.
   - Clicking a pin or device opens a **focused view** of just the devices and wires behind it: **Signal**
     (its nets, followed once through switches and relays), **Power** (the feed from the battery through fuses
     and relays) or **Bus** (CAN, LIN…). Devices show only the pins involved. **← Whole car** or Esc goes back.

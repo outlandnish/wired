@@ -114,18 +114,12 @@
   .cv .device .name { font: 600 10px sans-serif; fill: var(--ink); }
   .cv .device .conn { font: 8px var(--mono); fill: var(--muted); }
   .cv.far .device text { display: none; }
-  .cv.focus .device:not(.lit), .cv.focus .pin:not(.lit) { opacity: .18; }
-  .cv.focus .wires path:not(.on) { stroke-opacity: .4; }
-  .cv.focus .device.lit rect { stroke: var(--ink); stroke-width: 1.6px; }
   .cv .pin circle { fill: var(--muted); cursor: pointer; }
   .cv .pin text { font: 7px var(--mono); fill: var(--ink); pointer-events: none; }
   .cv .pin.on circle { fill: var(--accent); r: 4px; }
   .item[data-lit] .sub, .item[data-bus] .sub { flex-shrink: 0; margin-left: auto; }
   h2 .onpage { font: 12px -apple-system, BlinkMacSystemFont, sans-serif; margin-left: 8px; }
   #cvTitle { color: var(--muted); }
-  #cvLit .chip { display: inline-flex; gap: 4px; align-items: center; padding: 1px 4px 1px 8px; border-radius: 10px;
-    background: var(--accent-soft); color: var(--ink); font-size: 12px; }
-  #cvLit .chip button { border: 0 !important; background: none !important; padding: 0 4px !important; }
   .cvprogress { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); padding: 10px 16px; z-index: 3;
     background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.12); font-size: 12px; }
   .cvprogress div { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
@@ -221,7 +215,6 @@
       <span class="code" id="pno"></span>
       <span class="seg"><button id="mPage" class="on">Page</button><button id="mCanvas">Canvas</button></span>
       <select id="cvMode" title="Canvas layout"><option value="regions">Subsystem regions</option><option value="map">Connection map</option></select>
-      <span id="cvLit"></span>
       <span id="cvFocus" hidden><button id="cvBack" title="Back to the whole car (Esc)">← Whole car</button>
         <span class="seg"><button data-view="signal">Signal</button><button data-view="power">Power</button><button data-view="bus">Bus</button></span>
         <span id="cvTitle"></span></span>
@@ -936,7 +929,7 @@ function setMode(m) {
   $("#scroll").style.display = m === "page" ? "" : "none";
   $("#canvas").classList.toggle("on", m === "canvas");
   for (const id of ["#prev", "#next", "#pno", "#ptitle"]) $(id).style.display = m === "page" ? "" : "none";
-  for (const id of ["#cvMode", "#cvLit", "#cvFocus"]) $(id).style.display = m === "canvas" ? "" : "none";
+  for (const id of ["#cvMode", "#cvFocus"]) $(id).style.display = m === "canvas" ? "" : "none";
   $("#pageTools").style.display = m === "page" ? "" : "none";
   if (m === "canvas") showCanvas();
   else drawOverlay();
@@ -954,13 +947,16 @@ function fillSystems() {
   $("#sysSel").innerHTML = `<option value="">${canvas ? "Systems…" : "Go to system…"}</option><optgroup label="Systems">${
     sys.map(([n]) => `<option value="sys:${esc(n)}">${esc(n)}</option>`).join("")}</optgroup>${canvas && (G.buses || []).length ? `<optgroup label="Networks">${
     G.buses.map(b => `<option value="bus:${esc(b.name)}">${esc(b.name)} (${b.devices.length})</option>`).join("")}</optgroup>` : ""}`;
-  $("#sysSel").value = canvas && Canvas.highlighted ? "sys:" + Canvas.highlighted : "";
+  syncSystems();
+}
+function syncSystems() {                       // the dropdown shows the system or network in view, if any
+  const f = mode === "canvas" && Canvas.focused;
+  $("#sysSel").value = f && f.isGroup ? (f.view === "bus" ? "bus:" : "sys:") + f.seed : "";
 }
 $("#sysSel").onchange = e => {
   const v = e.target.value, name = v.slice(4);
   if (mode !== "canvas") { const hit = systemsList().find(([n]) => n === name); if (hit) showPage(hit[1][0]); e.target.value = ""; return; }
-  if (v.startsWith("bus:")) { highlightSystem(null); Canvas.focus(name, "bus"); e.target.value = ""; }
-  else highlightSystem(v ? name : null);
+  if (v) Canvas.focus(name); else Canvas.unfocus();
 };
 /* Parts: devices (the ECM, not A33..A36), then fuses, relays and grounds */
 function fillParts() {
@@ -997,13 +993,12 @@ function setInspector(show) {
 $("#inspToggle").onclick = () => setInspector($("main").classList.contains("noinsp"));
 try { setInspector(localStorage.getItem("wired-insp") !== "0"); } catch (e) {}
 
-/* the canvas view in the address bar: ?view=canvas&focus=<pin, device or bus>&fview=power&lit=<system>&state=ON.
+/* the canvas view in the address bar: ?view=canvas&focus=<pin, device, bus or system>&fview=power&state=ON.
    Focus and highlight changes are pushed, so Back steps back through them; power state changes replace. */
 let restoring = false;
 function canvasUrl() {
   const q = new URLSearchParams({ view: "canvas" }), f = Canvas.focused;
-  if (f) { q.set("focus", f.seed); if (f.view !== "signal" && !f.isBus) q.set("fview", f.view); }
-  if (Canvas.highlighted) q.set("lit", Canvas.highlighted);
+  if (f) { q.set("focus", f.seed); if (f.view !== "signal" && !f.isGroup) q.set("fview", f.view); }
   if (STATE) q.set("state", STATE);
   return "?" + q;
 }
@@ -1017,8 +1012,7 @@ async function applyView(q) {
   try {
     const st = q.get("state") === "RUN" ? "ON" : q.get("state") || null;
     if (st !== STATE) { STATE = st; SIM = !!st; refreshAll(); renderStateSeg(); renderInputs(); }
-    if ((q.get("lit") || null) !== Canvas.highlighted) highlightSystem(q.get("lit"));
-    const seed = q.get("focus");
+    const seed = q.get("focus") || q.get("lit");               // lit=<system>: older links, now the system view
     if (!seed) { Canvas.unfocus(); return; }
     await Canvas.focus(seed, q.get("fview") || "signal");
     // the inspector follows (quietly: the canvas is already focused)
@@ -1046,11 +1040,13 @@ function showCanvas() {
       $("#cvFocus").hidden = !f;
       $("#cvMode").disabled = !!f;
       pushView();
+      syncSystems();
       if (!f) return;
       $("#cvTitle").textContent = f.title;
+      $("#cvFocus .seg").hidden = f.isGroup;           // a system or bus has no signal / power of its own
       $("#cvFocus").querySelectorAll("[data-view]").forEach(b => {
         b.classList.toggle("on", b.dataset.view === f.view);
-        b.disabled = b.dataset.view === "bus" ? !f.buses.length : f.isBus;
+        b.disabled = b.dataset.view === "bus" ? !f.buses.length : f.isGroup;
       });
     },
   }, $("#cvMode").value).then(() => {
@@ -1059,17 +1055,9 @@ function showCanvas() {
     fillSystems();
     restoring = false;
     try { history.replaceState({ canvas: true }, "", "?" + asked); } catch (e) {}
-    if (asked.get("focus") || asked.get("lit") || asked.get("state")) applyView(asked);
+    if (asked.get("focus") || asked.get("lit") || asked.get("state")) applyView(asked).then(() => pushView(true));
   },
     e => { $("#canvas").textContent = "layout failed: " + e.message; });
-}
-function highlightSystem(name) {
-  if (name && Canvas.focused) { const was = restoring; restoring = true; Canvas.unfocus(); restoring = was; }   // one history step
-  Canvas.highlight(name);
-  pushView();
-  $("#cvLit").innerHTML = name ? `<span class="chip">${esc(name)} <button id="cvLitX" title="Clear (Esc)">×</button></span>` : "";
-  if (name) $("#cvLitX").onclick = () => highlightSystem(null);
-  $("#sysSel").value = name ? "sys:" + name : "";
 }
 $("#cvBack").onclick = () => Canvas.unfocus();
 $("#cvFocus").querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
@@ -1279,7 +1267,7 @@ document.addEventListener("keydown", e => {
   if (mode === "page" && (e.key === "ArrowLeft" || e.key === "[")) $("#prev").click();
   if (mode === "page" && (e.key === "ArrowRight" || e.key === "]")) $("#next").click();
   if (e.key === "/") { e.preventDefault(); $("#q").focus(); }
-  if (mode === "canvas" && e.key === "Escape") Canvas.focused ? Canvas.unfocus() : highlightSystem(null);
+  if (mode === "canvas" && e.key === "Escape" && Canvas.focused) Canvas.unfocus();
 });
 
 // ------------------------------------------------------------------ boot
