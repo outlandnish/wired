@@ -58,6 +58,16 @@ secondary "source" view.
 - **Highlight, never move the camera (revised after M2):** selecting a subsystem highlights its
   devices, pins and wires and dims the rest. Zoom stays with the user.
 
+## Status (2026-12-13)
+
+M0–M4 done, with these changes from the plan as written:
+- Devices, not connectors; external pins only, internal blocks modelled in `inside` and de-duplicated across pages.
+- Regions layout routed by ELK end to end (~35 s first time, cached), with a skeleton while it runs; regions
+  collapse to summary cards when zoomed out.
+- Selection: clicking opens a focused view (signal, power, bus) of just the devices and wires involved; idle
+  wires are grey, hover colours a net.
+- M4's "power flow for the focused system" is the focused Power view.
+
 ## Milestones
 
 Each milestone is one commit with tests passing (`uv run pytest`; `npm run check` in `sim/`).

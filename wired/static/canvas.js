@@ -1,11 +1,12 @@
 /* The whole-car canvas: WiredSim.canvasModel laid out by layout.worker.js, drawn as SVG with d3.
    Canvas.mount(el, graph, {colour, onDevice, onPin, onFocus}, mode); select(pinOrDeviceId); highlight(systemName | null);
-   focus(seed, view) / unfocus(): a focused view of one signal, power feed or bus. */
+   focus(seed, view) / unfocus(): a focused view of one signal, power feed or bus; power(simResult | null). */
 const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
   const MARGIN = 200, FIT_PAD = 48, FIT_MAX = 1.5, SUMMARY_PX = 320;     // a region narrower on screen: a summary card
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, car, input, mainLayout, focused = null, layout, svg, scene, zoom, badge, labels;
+  let sim = null;                                 // a simulation result: {live, gnd} (pin id sets), or null
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
   let pinNets = {}, mainNets = {}, devPins = {}, devices = [], wires = [], junctions = [], bundles = [], summarised = new Set(), pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
@@ -184,7 +185,7 @@ const Canvas = (() => {
     if (!layout) return;
     const k = t.k, [x0, y0] = t.invert([-MARGIN, -MARGIN]), [x1, y1] = t.invert([el.clientWidth + MARGIN, el.clientHeight + MARGIN]);
     const v = { x0, y0, x1, y1 };
-    svg.classed("far", k < LOD.names).classed("focus", !!lit);
+    svg.classed("far", k < LOD.names).classed("focus", !!lit).classed("sim", !!sim);
     summarised = new Set(Object.entries(layout.clusters).filter(([, c]) => c.w * k < SUMMARY_PX).map(([n]) => n));
     // an open region: its name inside the top edge; a card: name and count on one line just above it. Largest regions
     // first; a label that would overlap one already placed is left out (hovering the card still names it)
@@ -212,7 +213,7 @@ const Canvas = (() => {
     shownWires.sort((a, b) => a[1] - b[1]);                   // coloured on top
     scene.select(".wires").selectAll("path").data(shownWires, d => d[0].id)
       .join("path").attr("d", d => d[0].d).style("stroke", d => d[1] ? d[0].colour : null)
-      .classed("on", d => d[1]).classed("sel", d => wireSel(d[0]))
+      .classed("on", d => d[1]).classed("sel", d => wireSel(d[0])).classed("live", d => !!sim && d[0].ends.some(p => sim.live.has(p)))
       .order();
     scene.select(".junctions").selectAll("circle").data(k >= LOD.wires ? junctions.filter(j => visible(j, v)) : [], d => d.id)
       .join("circle").attr("cx", d => d.x).attr("cy", d => d.y).attr("r", 2.4)
@@ -226,7 +227,9 @@ const Canvas = (() => {
         .call(g => g.filter(d => d.more > 0).append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + d.h - 5).text(d => `+${d.more} more pins`))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); })
         .on("mouseenter", (ev, d) => setHover({ id: d.id, pin: false })).on("mouseleave", () => setHover(null)))
-      .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit);
+      .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit)
+      .classed("powered", d => !!sim && devPins[d.id].some(p => sim.live.has(p)) && devPins[d.id].some(p => sim.gnd.has(p)))
+      .classed("dead", d => !!sim && !devPins[d.id].some(p => sim.live.has(p)));
 
     const pins = k >= LOD.pins ? shown.flatMap(d => pinsOf[d.id]) : [];
     scene.select(".pins").selectAll("g").data(pins, d => d.id)
@@ -237,7 +240,8 @@ const Canvas = (() => {
             : `translate(${d.x + (d.side === "E" ? -5 : 5)},${d.y + 3})`))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onPin(d.id); })
         .on("mouseenter", (ev, d) => setHover({ id: d.id, pin: true })).on("mouseleave", () => setHover({ id: deviceOf[d.id], pin: false })))
-      .classed("on", d => d.id === selected).classed("lit", pinLit);
+      .classed("on", d => d.id === selected).classed("lit", pinLit)
+      .classed("live", d => !!sim && sim.live.has(d.id)).classed("gnd", d => !!sim && sim.gnd.has(d.id));
   }
 
   // zoom: frame the selection and its wires (from a click; refreshes keep the view)
@@ -249,6 +253,8 @@ const Canvas = (() => {
     schedule();
     if (zoomTo && layout && id) fitTo([...devices.filter(d => d.id === selectedDevice), ...wires.filter(wireSel)]);
   }
+  // what's powered: a simulation result (WiredSim.simulate) or null; never moves the view
+  function power(r) { sim = r ? { live: r.live, gnd: r.gnd } : null; schedule(); }
   function setHover(h) { hoverNets = h ? netsOf(h.id, h.pin) : new Set(); schedule(); }
   function highlight(name) {
     lit = name && systemOf[name] ? name : null;
@@ -257,7 +263,7 @@ const Canvas = (() => {
   }
 
   return {
-    mount, relayout, select, highlight, focus, unfocus,
+    mount, relayout, select, highlight, focus, unfocus, power,
     get focused() { return focused; },
     get systems() { return model ? model.systems : []; },
     get highlighted() { return lit; },

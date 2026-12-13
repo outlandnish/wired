@@ -9,12 +9,12 @@
     --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db;
     --accent: #d9480f; --accent-soft: rgba(217, 72, 15, .16); --sel: #1c7ed6;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    --wire-w: #c9c6bf; --wire-b: #111; --wire-idle: #dcd9d2;
+    --wire-w: #c9c6bf; --wire-b: #111; --wire-idle: #dcd9d2; --live-idle: #f1b5b5;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #9a988f; --line: #33322e;
             --accent: #ff7a3d; --accent-soft: rgba(255, 122, 61, .2); --sel: #4dabf7;
-            --wire-w: #f4f4f4; --wire-b: #8a887f; --wire-idle: #3a3935; }
+            --wire-w: #f4f4f4; --wire-b: #8a887f; --wire-idle: #3a3935; --live-idle: #6e2b2b; }
     #page img { filter: invert(.92) hue-rotate(180deg); }
   }
   * { box-sizing: border-box; }
@@ -100,6 +100,11 @@
   @keyframes cvpulse { 50% { fill-opacity: .4; } }
   .cv .wires path.sel { stroke-width: 2.6px; }
   .cv .junctions circle { fill: var(--wire-idle); }
+  .cv .wires path.live:not(.on) { stroke: var(--live-idle); }
+  .cv .pin.live circle { fill: #e03131; }
+  .cv .pin.gnd circle { fill: var(--sel); }
+  .cv .device.powered rect { stroke: #e03131; stroke-width: 1.6px; }
+  .cv.sim .device.dead { opacity: .45; }
   .cv .junctions circle.on { fill: var(--ink); }
   .cv .device rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; cursor: pointer; }
   .cv .device.on rect { stroke: var(--accent); stroke-width: 2.5px; }
@@ -169,8 +174,8 @@
   #optsPanel { display: none; position: absolute; top: 34px; left: 0; z-index: 20; width: 380px; max-height: 70vh; overflow: auto;
     background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.15); padding: 8px 0; }
   #optsPanel.on { display: block; }
-  #optsPanel .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
-  #optsPanel select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
+  #optsPanel .row, #left .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
+  #optsPanel select, #left .row select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
   .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
   .seg2 { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; margin: 4px 0 6px; }
   .seg2 button { font: 11px var(--mono); border: 0; background: var(--bg); color: var(--ink); padding: 2px 7px; cursor: pointer; }
@@ -469,19 +474,7 @@ function edgeOK(ei) {
 }
 function renderOpts() {
   const feats = G.features || {};
-  let h = `<div class="row"><span>Power state</span>
-    <select id="stateSel"><option value="">any</option>${["OFF", "ACC", "ON", "START", "RUN"].map(x =>
-      `<option value="${x}" ${STATE === x ? "selected" : ""}>${x}</option>`).join("")}</select></div>
-    ${Object.keys(OVR).length ? `<div class="row"><span>${Object.keys(OVR).length} state override${Object.keys(OVR).length > 1 ? "s" : ""}: ${
-      esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "").replace(/^drive:/, "")} ${v}`).join(", "))}</span><button id="ovrReset" class="nav">reset</button></div>` : ""}
-    ${(G.inputs || []).length ? `<div class="h">Driver inputs${Object.keys(INPUTS).length ? ` <button id="inReset" class="nav">reset</button>` : ""}</div>` +
-      G.inputs.map(inp => {
-        const auto = (inp.by_state || {})[STATE || ""];
-        return `<div class="row"><span>${esc(inp.label)}</span><select data-in="${esc(inp.id)}">
-          <option value="">${esc(auto || inp.default)}${auto ? ` (${esc(STATE)})` : ""}</option>
-          ${inp.settings.filter(x => x !== (auto || inp.default)).map(x => `<option value="${esc(x)}" ${INPUTS[inp.id] === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
-          </select></div>`;
-      }).join("") : ""}
+  let h = `
     ${Backend.mode === "browser" ? `<div class="h">This manual</div><div class="row"><span>${esc(G.source || "")}</span>
       <span><button id="reread" class="nav" title="Read it again with your colour answers applied">read again</button>
       <button id="another" class="nav">open another</button></span></div>` : ""}
@@ -495,8 +488,6 @@ function renderOpts() {
       <option value="no" ${cur === "no" ? "selected" : ""}>${n}</option></select></div>`;
   }
   $("#optsPanel").innerHTML = h;
-  if ($("#ovrReset")) $("#ovrReset").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); renderOpts(); refreshAll(); };
-  $("#optsPanel").querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => { setInput(sl.dataset.in, sl.value); renderOpts(); });
   $("#carSave").onclick = async () => {
     try {
       await Backend.save({ kind: "car", options: OPT });
@@ -507,12 +498,6 @@ function renderOpts() {
     try { const g = await Backend.rebuild(); if (g) location.reload(); } catch (e) { alertLine("Couldn't read it again: " + e.message); }
   };
   if ($("#another")) $("#another").onclick = () => Backend.openAnother();
-  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} renderOpts(); refreshAll(); };
-  $("#stateSel").onchange = () => {
-    STATE = $("#stateSel").value || null; SIM = !!STATE;
-    try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
-    renderOpts(); refreshAll();
-  };
   $("#optsPanel").querySelectorAll("select[data-f]").forEach(sl => sl.onchange = () => {
     const f = sl.dataset.f;
     if (sl.value === "any") delete OPT[f]; else OPT[f] = sl.value === "yes";
@@ -523,7 +508,7 @@ function renderOpts() {
   });
 }
 function updateOptsBtn() {
-  const n = Object.keys(OPT).length + Object.keys(OVR).length + (STATE ? 1 : 0);
+  const n = Object.keys(OPT).length;
   $("#optsBtn").classList.toggle("active", n > 0);
   $("#optsBtn").textContent = n ? `Vehicle options (${n})` : "Vehicle options";
   if ($("#optsPanel").classList.contains("on")) renderOpts();
@@ -532,6 +517,7 @@ function refreshAll() {
   runSim();
   if (leftTab === "power" && !$("#q").value.trim()) setTimeout(renderPower, 0);
   if (leftTab === "systems" && mode === "canvas") renderCanvasSystems();
+  if (mode === "canvas") Canvas.power(SIMRES);
   const keep = sel;
   SILENT = true;
   try {
@@ -1023,7 +1009,7 @@ function showCanvas() {
         b.disabled = b.dataset.view === "bus" ? !f.buses.length : f.isBus;
       });
     },
-  }, $("#cvMode").value).then(() => { if (sel) Canvas.select(sel.id); if (leftTab === "systems") renderSystems(); },
+  }, $("#cvMode").value).then(() => { if (sel) Canvas.select(sel.id); Canvas.power(SIMRES); if (leftTab === "systems") renderSystems(); },
     e => { $("#canvas").textContent = "layout failed: " + e.message; });
 }
 function highlightSystem(name) {
@@ -1296,13 +1282,32 @@ function bindTabs() {
   $("#left").querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { leftTab = b.dataset.tab; renderLeft(); });
 }
 function renderLeft() { leftTab === "parts" ? renderParts() : leftTab === "power" ? renderPower() : leftTab === "questions" ? renderQuestions() : renderSystems(); }
+/* the car as configured: its options in a line, and the driver inputs you've set */
+function configHTML() {
+  const opts = Object.entries(OPT).map(([f, v]) => f === "Automatic transmission (A/T)" ? (v ? "A/T" : "M/T") : `${v ? "with" : "without"} ${f}`);
+  if (!opts.length) return `<div class="h">Your car <button class="nav" id="cfgEdit">change</button></div><div class="card sub">every variant (no options chosen)</div>`;
+  return `<div class="h">Your car <button class="nav" id="cfgEdit">change</button></div>
+    <details class="card"><summary class="sub">${opts.length} options · ${esc(opts.slice(0, 2).join(" · "))}…</summary>
+    <div class="sub" style="white-space:normal">${esc(opts.join(" · "))}</div></details>`;
+}
+function inputsHTML() {
+  if (!(G.inputs || []).length) return "";
+  return `<div class="h">Driver inputs${Object.keys(INPUTS).length ? ` <button id="inReset" class="nav">reset</button>` : ""}</div>` +
+    G.inputs.map(inp => {
+      const auto = (inp.by_state || {})[STATE || ""];
+      return `<div class="row"><span>${esc(inp.label)}</span><select data-in="${esc(inp.id)}">
+        <option value="">${esc(auto || inp.default)}${auto ? ` (${esc(STATE)})` : ""}</option>
+        ${inp.settings.filter(x => x !== (auto || inp.default)).map(x => `<option value="${esc(x)}" ${INPUTS[inp.id] === x ? "selected" : ""}>${esc(x)}</option>`).join("")}
+        </select></div>`;
+    }).join("");
+}
 function renderPower() {
   if (SIM && !SIMRES) runSim();
-  let h = tabsHTML() + `<div class="card">
+  let h = tabsHTML() + configHTML() + `<div class="h">Power state</div><div class="card">
     <div class="seg2">${[["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"], ["RUN", "Running"]].map(([v, l]) =>
       `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.</div>
-    ${SIM && hasTiming() ? `<div class="sub" title="Blinking, lock pulses, the defogger timer and courtesy light delay follow this clock (assumed timings)">clock ${simNow().toFixed(1)} s since ${CLOCK.events.length ? "the first change" : "start"} · <span class="link" id="clockReset">restart</span></div>` : ""}</div>`;
+    ${SIM && hasTiming() ? `<div class="sub" title="Blinking, lock pulses, the defogger timer and courtesy light delay follow this clock (assumed timings)">clock ${simNow().toFixed(1)} s since ${CLOCK.events.length ? "the first change" : "start"} · <span class="link" id="clockReset">restart</span></div>` : ""}</div>` + inputsHTML();
   if (SIMRES) {
     const R = SIMRES;
     const relays = Object.keys(R.rel).filter(k => R.rel[k]).sort(byNum);
@@ -1331,11 +1336,14 @@ function renderPower() {
       return `<div class="item"><button class="nav trig ${on ? "on" : ""}" data-trig="${i}">${on ? esc(OVR["drive:" + o.driver]) : "trigger"}</button>
         <span class="code">${esc(o.driver)}${dn.func ? " " + esc(dn.func) : ""}</span><span class="sub">→ ${esc(o.relay.replace("RELAY:", ""))}${en ? " ⚡" : ""}</span></div>`;
     }).join("")}</details>`;
-    const ov = Object.keys(OVR).length;
-    if (ov) h += `<div class="card sub">${ov} manual override${ov > 1 ? "s" : ""} · <span class="link" id="ovrReset2">reset</span></div>`;
   }
+  const ov = Object.keys(OVR).length;
+  if (ov) h += `<div class="card sub">${ov} manual override${ov > 1 ? "s" : ""}: ${esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "").replace(/^drive:/, "")} ${v}`).join(", "))} · <span class="link" id="ovrReset2">reset</span></div>`;
   $("#left").innerHTML = h;
   bindTabs();
+  $("#cfgEdit").onclick = e => { e.stopPropagation(); $("#optsPanel").classList.add("on"); renderOpts(); };
+  $("#left").querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => setInput(sl.dataset.in, sl.value));
+  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); };
   if ($("#clockReset")) $("#clockReset").onclick = restartClock;
   $("#left").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => {
     const v = b.dataset.pstate;
