@@ -454,7 +454,8 @@ function renderOpts() {
   let h = `
     ${Backend.mode === "browser" ? `<div class="h">This manual</div><div class="row"><span>${esc(G.source || "")}</span>
       <span><button id="reread" class="nav" title="Read it again with your colour answers applied">read again</button>
-      <button id="another" class="nav">open another</button></span></div>` : ""}
+      <button id="another" class="nav">open another</button></span></div>${Backend.hasService ? `<div class="row"><span>Repair manual data</span>
+      <span><button id="svcDl" class="nav" title="Save the repair manual's .service.json: open it next time instead of the PDF">download .service.json</button></span></div>` : ""}` : ""}
     <div class="h">Options <button id="carSave" class="nav" title="Save these as your car's options: the build and wired validate use them">save as my car</button></div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
@@ -475,6 +476,7 @@ function renderOpts() {
     try { const g = await Backend.rebuild(); if (g) location.reload(); } catch (e) { alertLine("Couldn't read it again: " + e.message); }
   };
   if ($("#another")) $("#another").onclick = () => Backend.openAnother();
+  if ($("#svcDl")) $("#svcDl").onclick = () => Backend.downloadService();
   $("#optsPanel").querySelectorAll("select[data-f]").forEach(sl => sl.onchange = () => {
     const f = sl.dataset.f;
     if (sl.value === "any") delete OPT[f]; else OPT[f] = sl.value === "yes";

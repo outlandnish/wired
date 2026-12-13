@@ -67,10 +67,13 @@ const Backend = (() => {
     #start details { margin: 14px 0 0; }
     #start summary { cursor: pointer; color: var(--sel); font-size: 13px; list-style: none; padding: 0; background: none; }
     #start summary::-webkit-details-marker { display: none; }
-    #start details p { color: var(--muted); font-size: 12px; margin: 6px 0; }
+    #start details .pick:first-of-type { margin-top: 8px; }
     #start .pick { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px;
       background: var(--bg); font-size: 12px; cursor: pointer; }
     #start .pick:hover { border-color: var(--accent); }
+    #start .smpdf { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 10px; }
+    #start .smpdf[hidden] { display: none; }
+    #start .check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
     #start .smfile { margin-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--accent); }
     #start .go { margin-top: 18px; width: 100%; height: 36px; border: 0; border-radius: 8px; background: var(--accent); color: #fff;
       font: 600 14px inherit; cursor: pointer; }
@@ -101,8 +104,8 @@ const Backend = (() => {
     return d;
   }
   /* the reading steps: Python, the PDF reader, the repair manual (if one is read), the diagram */
-  function startRun(box, repair) {
-    steps = ["Starting Python in the browser", "Loading the PDF reader", ...(repair ? ["Reading the repair manual"] : []), "Reading the wiring diagram"];
+  function startRun(box, repair, diagram = true) {
+    steps = ["Starting Python in the browser", "Loading the PDF reader", ...(repair ? ["Reading the repair manual"] : []), ...(diagram ? ["Reading the wiring diagram"] : [])];
     box.innerHTML = `<div class="steps"></div><div class="bar"><div></div></div><div class="lbl"></div>
       <details><summary>Details</summary><pre></pre></details>`;
     runEl = box; logEl = box.querySelector("pre");
@@ -118,6 +121,15 @@ const Backend = (() => {
     runEl.querySelector(".bar div").style.width = inStep ? "0" : (m.frac * 100).toFixed(1) + "%";
     runEl.querySelector(".lbl").textContent = inStep ? "" : `${m.label} · ${Math.round(m.frac * 100)}%`;
   }
+  const isPdf = f => /\.pdf$/i.test(f.name) || f.type === "application/pdf";
+  const serviceName = pdfName => pdfName.replace(/\.pdf$/i, "") + ".service.json";
+  function download(name, text) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
   function decisions() { try { return JSON.parse(localStorage.getItem("wired-decisions") || "{}"); } catch (e) { return {}; } }
 
   function startScreen(msg) {
@@ -128,9 +140,11 @@ const Backend = (() => {
           <label class="drop">${FILE_ICON}<b>Drop the wiring diagram PDF here</b><span class="hint">or click to choose a file</span>
             <span class="file"></span><input type="file" id="stPdf" accept="application/pdf" hidden></label>
           <details><summary>+ Add the repair manual (optional)</summary>
-            <p>Adds ECU pin descriptions and test values. A repair manual PDF takes several minutes more to read; its
-            <code>.service.json</code> is quick.</p>
-            <label class="pick">Choose file…<input type="file" id="stSm" accept="application/pdf,application/json,.json" hidden></label><span class="smfile"></span></details>
+            <label class="pick">Choose file…<input type="file" id="stSm" accept="application/pdf,application/json,.json" hidden></label><span class="smfile"></span>
+            <div class="smpdf" hidden>
+              <label class="check"><input type="checkbox" id="stSave" checked> Also download <code>.service.json</code></label>
+              <button class="pick" id="stMake" title="Read only the repair manual and download its .service.json; the wiring diagram isn't needed">Make <code>.service.json</code> only</button>
+            </div></details>
           <button class="go" id="stGo" disabled>Read it</button>
         </div>
         <div class="run" hidden></div>`);
@@ -139,7 +153,30 @@ const Backend = (() => {
       if (msg) err(msg);
       const picked = () => { const f = pdf.files[0]; d.querySelector(".file").textContent = f ? f.name : ""; go.disabled = !f; };
       pdf.onchange = picked;
-      d.querySelector("#stSm").onchange = e => { d.querySelector(".smfile").textContent = (e.target.files[0] || {}).name || ""; };
+      const sm = d.querySelector("#stSm");
+      let made = null;                         // a .service.json made here: {name, text}, used in place of the PDF
+      const smPicked = () => {
+        const f = sm.files[0];
+        made = null;
+        d.querySelector(".smfile").textContent = f ? f.name : "";
+        d.querySelector(".smpdf").hidden = !f || !isPdf(f);
+      };
+      sm.onchange = smPicked;
+      // read the repair manual alone, download its .service.json, and keep it as the repair manual to use
+      d.querySelector("#stMake").onclick = async () => {
+        const f = sm.files[0];
+        err(""); d.querySelector(".form").hidden = true;
+        const run = d.querySelector(".run"); run.hidden = false;
+        startRun(run, true, false);
+        try {
+          const r = await call({ cmd: "service", pdf: new Uint8Array(await f.arrayBuffer()) });
+          made = { name: serviceName(f.name), text: r.service };
+          download(made.name, made.text);
+          d.querySelector(".smfile").textContent = made.name + " (made and downloaded)";
+          d.querySelector(".smpdf").hidden = true;
+        } catch (e) { err("Couldn't read the repair manual: " + e.message); }
+        d.querySelector(".form").hidden = false; run.hidden = true; runEl = null;
+      };
       drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
       drop.ondragleave = () => drop.classList.remove("over");
       drop.ondrop = e => {
@@ -149,14 +186,16 @@ const Backend = (() => {
         const dt = new DataTransfer(); dt.items.add(f); pdf.files = dt.files; err(""); picked();
       };
       go.onclick = async () => {
-        const f = pdf.files[0], sm = d.querySelector("#stSm").files[0];
+        const f = pdf.files[0], rf = sm.files[0], repairPdf = !made && rf && isPdf(rf);
         if (!f) return;
         err("");
         d.querySelector(".form").hidden = true;
         const run = d.querySelector(".run"); run.hidden = false;
-        startRun(run, !!sm && !/\.json$/i.test(sm.name));
+        startRun(run, repairPdf);
         try {
-          const g = await buildFrom(f.name, await f.arrayBuffer(), sm ? await sm.arrayBuffer() : null);
+          const service = made ? new TextEncoder().encode(made.text).buffer : rf ? await rf.arrayBuffer() : null;
+          const g = await buildFrom(f.name, await f.arrayBuffer(), service);
+          if (repairPdf && d.querySelector("#stSave").checked) download(serviceName(rf.name), current.service);
           d.remove(); logEl = runEl = null; resolve(g);
         } catch (e) {
           err("Couldn't read it: " + e.message);
@@ -231,6 +270,9 @@ const Backend = (() => {
     },
     /* canvas positions (layout.worker.js), mode "focus" or "overview": {layout, ms} */
     layout(input, mode) { return layoutCall({ type: "layout", input, mode }); },
+    /* browser mode: the repair manual's .service.json read with this manual, if any */
+    downloadService() { if (current && current.service) download(serviceName(current.name), current.service); },
+    get hasService() { return !!(current && current.service); },
     async openAnother() { await idbPut("manual", null); location.reload(); },
   };
 })();

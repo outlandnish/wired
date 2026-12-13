@@ -44,23 +44,25 @@ function start() {
   return ready;
 }
 
+/* a repair manual PDF: its terminal tables and terminology, as /work/manual.service.json */
+async function readRepair(py, pdf) {
+  py.FS.writeFile("/work/repair.pdf", pdf);
+  log("reading the repair manual's terminal tables (this takes a while)…");
+  STAGE = "repair manual";
+  await py.runPythonAsync(`
+from wired.servicemanual import main as sm_main
+sm_main("/work/repair.pdf", "/work/manual.service.json", log=js_log, progress=js_progress)`);
+  STAGE = "wiring diagram";
+}
+
 async function build(py, msg) {
   py.FS.writeFile("/work/manual.pdf", msg.pdf);
   py.FS.writeFile("/work/manual.decisions.json", JSON.stringify(msg.decisions || {}));
   let service = "None";
   if (msg.service) {
     const head = new TextDecoder().decode(msg.service.slice(0, 5));
-    if (head.startsWith("%PDF")) {                          // a repair manual: read its terminal tables first
-      py.FS.writeFile("/work/repair.pdf", msg.service);
-      log("reading the repair manual's terminal tables (this takes a while)…");
-      STAGE = "repair manual";
-      await py.runPythonAsync(`
-from wired.servicemanual import main as sm_main
-sm_main("/work/repair.pdf", "/work/manual.service.json", log=js_log, progress=js_progress)`);
-      STAGE = "wiring diagram";
-    } else {
-      py.FS.writeFile("/work/manual.service.json", msg.service);
-    }
+    if (head.startsWith("%PDF")) await readRepair(py, msg.service);
+    else py.FS.writeFile("/work/manual.service.json", msg.service);
     service = "'/work/manual.service.json'";
   }
   const t0 = Date.now();
@@ -92,6 +94,10 @@ self.onmessage = async ev => {
     const py = await start();
     let out;
     if (msg.cmd === "build") out = await build(py, msg);
+    else if (msg.cmd === "service") {
+      await readRepair(py, msg.pdf);
+      out = { service: new TextDecoder().decode(py.FS.readFile("/work/manual.service.json")) };
+    }
     else if (msg.cmd === "page") {
       if (msg.pdf) { py.FS.writeFile("/work/manual.pdf", msg.pdf); py.runPython("globals().pop('_doc', None)"); }
       out = await page(py, msg);
