@@ -57,8 +57,6 @@ const Backend = (() => {
     #start .brand { font-size: 24px; font-weight: 700; letter-spacing: .02em; margin-bottom: 6px; }
     #start .brand span { color: var(--accent); }
     #start .lead { color: var(--muted); margin: 0 0 18px; }
-    #start .foot { margin-top: 14px; text-align: center; font-size: 11px; }
-    #start .foot a { color: var(--muted); }
     #start .err { color: #e03131; margin: 0 0 12px; }
     #start .drop { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 26px 16px; cursor: pointer;
       border: 2px dashed var(--line); border-radius: 10px; text-align: center; transition: border-color .15s, background .15s; }
@@ -91,7 +89,6 @@ const Backend = (() => {
     #start .lbl { color: var(--muted); font-size: 12px; min-height: 1.4em; }
     #start pre { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: var(--bg); font-size: 11px; }
     @keyframes stspin { to { transform: rotate(360deg); } }`;
-  const SOURCE = "https://github.com/outlandnish/wired";
   const FILE_ICON = `<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 17v-6M9 14l3-3 3 3"/></svg>`;
   let logEl = null, runEl = null, steps = [];
   function log(t) { if (logEl) { logEl.textContent += t + "\n"; logEl.scrollTop = logEl.scrollHeight; } }
@@ -153,7 +150,6 @@ const Backend = (() => {
             </div></details>
           <button class="go" id="stGo" disabled>Read it</button>
         </div>
-        <div class="foot"><a href="${SOURCE}" target="_blank" rel="noopener">Source (AGPL-3.0)</a></div>
         <div class="run" hidden></div>`);
       const pdf = d.querySelector("#stPdf"), drop = d.querySelector(".drop"), go = d.querySelector("#stGo");
       const err = t => { const e = d.querySelector(".err"); e.textContent = t || ""; e.hidden = !t; };
@@ -279,7 +275,6 @@ const Backend = (() => {
     layout(input, mode) { return layoutCall({ type: "layout", input, mode }); },
     /* browser mode: the repair manual's .service.json read with this manual, if any */
     downloadService() { if (current && current.service) download(serviceName(current.name), current.service); },
-    source: SOURCE,
     get hasService() { return !!(current && current.service); },
     /* start afresh: the stored manual and everything chosen for it */
     async closeManual() {
