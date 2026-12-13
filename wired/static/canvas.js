@@ -13,10 +13,19 @@ const Canvas = (() => {
     const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]), x = Math.min(...xs), y = Math.min(...ys);
     return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
   };
-  // a wire between clusters: out of each pin on its side, then across
+  // a wire between clusters: out of each pin on its side (round its device's top or bottom if the other end is
+  // behind it), then across
+  const exit = (p, box, other) => {
+    const sx = p.x + (p.side === "E" ? STUB : -STUB), pts = [[p.x, p.y], [sx, p.y]];
+    if (p.side === "E" ? other.x < sx : other.x > sx)
+      pts.push([sx, other.y < box.y + box.h / 2 ? box.y - STUB : box.y + box.h + STUB]);
+    return pts;
+  };
   const elbow = (a, b) => {
-    const ax = a.x + (a.side === "E" ? STUB : -STUB), bx = b.x + (b.side === "E" ? STUB : -STUB), mx = (ax + bx) / 2;
-    return [[a.x, a.y], [ax, a.y], [mx, a.y], [mx, b.y], [bx, b.y], [b.x, b.y]];
+    const pa = layout.ports[a], pb = layout.ports[b];
+    const A = exit(pa, layout.devices[deviceOf[a]], pb), B = exit(pb, layout.devices[deviceOf[b]], pa);
+    const ea = A[A.length - 1], eb = B[B.length - 1], mx = (ea[0] + eb[0]) / 2;
+    return [...A, [mx, ea[1]], [mx, eb[1]], ...B.reverse()];
   };
 
   async function mount(target, g, h, mode) {
@@ -56,7 +65,7 @@ const Canvas = (() => {
       return { id: i, a, b, link, d: "M" + points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(points) };
     };
     wires = [...layout.routes.map((r, i) => wire("r" + i, r.a, r.b, r.points)),
-             ...layout.cross.map((c, i) => wire("c" + i, c.a, c.b, elbow(layout.ports[c.a], layout.ports[c.b])))];
+             ...layout.cross.map((c, i) => wire("c" + i, c.a, c.b, elbow(c.a, c.b)))];
     const clusters = Object.entries(layout.clusters);
     scene.select(".clusters").selectAll("rect").data(clusters, d => d[0]).join("rect")
       .attr("x", d => d[1].x).attr("y", d => d[1].y).attr("width", d => d[1].w).attr("height", d => d[1].h).attr("rx", 14);

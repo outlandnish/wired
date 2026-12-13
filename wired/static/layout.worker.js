@@ -3,7 +3,7 @@
    packed around a band of devices shared by many titles. Devices are nodes, pins are ports. Cached in IndexedDB by
    layout version, mode and input hash. */
 
-const LAYOUT_VERSION = 5;
+const LAYOUT_VERSION = 6;
 const PIN_GAP = 13, HEAD = 32, CHAR = 6.2, KEEP = 6;
 const OTHER = "(no system)";
 
@@ -78,10 +78,10 @@ function wiring(input, mode) {
 }
 
 // ports placed here, in pin order below the name: ELK 0.12's FREE port constraints crash on the SRS cluster
-function deviceNode(d, flow) {
+function deviceNode(d, flow, facing) {
   const side = {}, n = { WEST: 0, EAST: 0 };
   for (const x of d.pins) {
-    const f = x.dir === "in" ? -1 : x.dir === "out" ? 1 : flow[x.id] || 0;
+    const f = facing[x.id] || (x.dir === "in" ? -1 : x.dir === "out" ? 1 : flow[x.id] || 0);
     if (f) n[side[x.id] = f > 0 ? "EAST" : "WEST"]++;
   }
   for (const x of d.pins) if (!side[x.id]) n[side[x.id] = n.WEST <= n.EAST ? "WEST" : "EAST"]++;
@@ -95,7 +95,7 @@ function deviceNode(d, flow) {
   return { id: "D:" + d.id, width, height: HEAD + Math.max(row.WEST, row.EAST, 1) * PIN_GAP, layoutOptions: { "elk.portConstraints": "FIXED_POS" }, ports };
 }
 
-function clusterGraph(name, devices, edges, flow) {
+function clusterGraph(name, devices, edges, flow, facing) {
   return {
     id: "C:" + name,
     layoutOptions: {
@@ -106,8 +106,8 @@ function clusterGraph(name, devices, edges, flow) {
       // Brandes-Koepf spreads wide fan-outs (one J/B, sixty fuses) into a column 2x taller than wide
       "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX", "elk.layered.thoroughness": "1",
     },
-    children: devices.map(d => deviceNode(d, flow)),
-    edges,
+    children: devices.map(d => deviceNode(d, flow, facing)),
+    edges: edges.map(e => ({ id: e.id, sources: e.sources, targets: e.targets })),     // ELK writes into them
   };
 }
 
@@ -143,9 +143,29 @@ function pack(boxes) {
 async function elkLayout(input, mode, elk) {
   const { inner, cross, flow } = wiring(input, mode);
   const clusters = [...group(input.devices, d => clusterOf(d, mode))];
-  const boxes = await Promise.all(clusters.map(([c, ds]) => elk.layout(clusterGraph(c, ds, inner.get(c) || [], flow))));
-  const size = pack(boxes);
-  return flatten(boxes, size, cross, mode);
+  const run = async facing => {
+    const boxes = await Promise.all(clusters.map(([c, ds]) => elk.layout(clusterGraph(c, ds, inner.get(c) || [], flow, facing))));
+    return { boxes, size: pack(boxes) };
+  };
+  let r = await run({});
+  // pins wired only to other clusters: once placed, turn each toward what it connects to and lay out again
+  if (cross.length) r = await run(facingSides(r.boxes, input, inner, cross));
+  return flatten(r.boxes, r.size, cross, mode);
+}
+
+function facingSides(boxes, input, inner, cross) {
+  const cx = {}, devOf = {};
+  for (const c of boxes) for (const n of c.children) cx[n.id.slice(2)] = c.x + n.x + n.width / 2;
+  for (const d of input.devices) for (const x of d.pins) devOf[x.id] = d.id;
+  const routed = new Set([...inner.values()].flat().flatMap(e => [e.sources[0], e.targets[0]]));
+  const vote = {};
+  for (const { a, b } of cross) {
+    vote[a] = (vote[a] || 0) + Math.sign(cx[devOf[b]] - cx[devOf[a]]);
+    vote[b] = (vote[b] || 0) + Math.sign(cx[devOf[a]] - cx[devOf[b]]);
+  }
+  const facing = {};
+  for (const [p, v] of Object.entries(vote)) if (v && !routed.has(p)) facing[p] = v;
+  return facing;
 }
 
 function flatten(boxes, size, cross, mode) {
