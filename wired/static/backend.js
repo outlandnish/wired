@@ -48,54 +48,120 @@ const Backend = (() => {
   }, m => m.type === "log" ? log(m.text) : m.type === "progress" && showProgress(m));
   const layoutCall = rpc(() => "layout.worker.js");
 
-  // ---- the start screen (browser mode)
-  const PROGRESS_HTML = `<div id="stProg" style="margin:8px 0">
-    <div style="height:8px;background:rgba(0,0,0,.08);border-radius:4px;overflow:hidden">
-      <div class="bar" style="height:100%;width:0;background:var(--accent,#d4622b);transition:width .2s"></div></div>
-    <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:4px">
-      <span class="lbl"></span><span class="pct"></span></div></div>`;
-  let logEl = null, progEl = null, progT0 = 0;
+  // ---- the start screen (browser mode) and the reading panel (also used to read a manual again)
+  const STYLE = `
+    #start { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: var(--bg);
+      color: var(--ink); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+    #start .card { width: min(520px, 90vw); padding: 28px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+      box-shadow: 0 8px 30px rgba(0,0,0,.08); }
+    #start .brand { font-size: 24px; font-weight: 700; letter-spacing: .02em; margin-bottom: 6px; }
+    #start .brand span { color: var(--accent); }
+    #start .lead { color: var(--muted); margin: 0 0 18px; }
+    #start .err { color: #e03131; margin: 0 0 12px; }
+    #start .drop { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 26px 16px; cursor: pointer;
+      border: 2px dashed var(--line); border-radius: 10px; text-align: center; transition: border-color .15s, background .15s; }
+    #start .drop:hover, #start .drop.over { border-color: var(--accent); background: var(--accent-soft); }
+    #start .drop svg { width: 30px; height: 30px; fill: none; stroke: var(--muted); stroke-width: 1.6; margin-bottom: 4px; }
+    #start .drop .hint { color: var(--muted); font-size: 12px; }
+    #start .drop .file { font-family: var(--mono); font-size: 12px; color: var(--accent); }
+    #start details { margin: 14px 0 0; }
+    #start summary { cursor: pointer; color: var(--sel); font-size: 13px; list-style: none; padding: 0; background: none; }
+    #start summary::-webkit-details-marker { display: none; }
+    #start details p { color: var(--muted); font-size: 12px; margin: 6px 0; }
+    #start .pick { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--bg); font-size: 12px; cursor: pointer; }
+    #start .pick:hover { border-color: var(--accent); }
+    #start .smfile { margin-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--accent); }
+    #start .go { margin-top: 18px; width: 100%; height: 36px; border: 0; border-radius: 8px; background: var(--accent); color: #fff;
+      font: 600 14px inherit; cursor: pointer; }
+    #start .go:disabled { opacity: .4; cursor: default; }
+    #start .steps div { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+    #start .steps .todo { color: var(--muted); }
+    #start .mark { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
+    #start .done .mark { border: 0; background: var(--accent); }
+    #start .done .mark::after { content: "✓"; display: block; color: #fff; font-size: 10px; line-height: 14px; text-align: center; }
+    #start .now .mark { border-top-color: var(--accent); animation: stspin .8s linear infinite; }
+    #start .bar { height: 6px; margin: 10px 0 4px; border-radius: 3px; background: var(--line); overflow: hidden; }
+    #start .bar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+    #start .lbl { color: var(--muted); font-size: 12px; min-height: 1.4em; }
+    #start pre { max-height: 160px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 6px; background: var(--bg); font-size: 11px; }
+    @keyframes stspin { to { transform: rotate(360deg); } }`;
+  const FILE_ICON = `<svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 17v-6M9 14l3-3 3 3"/></svg>`;
+  let logEl = null, runEl = null, steps = [];
   function log(t) { if (logEl) { logEl.textContent += t + "\n"; logEl.scrollTop = logEl.scrollHeight; } }
-  /* {stage, frac 0..1, label}: a bar, what it's doing, and roughly how long is left */
+
+  function screen(html) {
+    if (!document.getElementById("startStyle")) {
+      const st = document.createElement("style"); st.id = "startStyle"; st.textContent = STYLE; document.head.appendChild(st);
+    }
+    const d = document.createElement("div");
+    d.id = "start";
+    d.innerHTML = `<div class="card"><div class="brand">wired<span>·</span></div>${html}</div>`;
+    document.body.appendChild(d);
+    return d;
+  }
+  /* the reading steps: Python, the PDF reader, the repair manual (if one is read), the diagram */
+  function startRun(box, repair) {
+    steps = ["Starting Python in the browser", "Loading the PDF reader", ...(repair ? ["Reading the repair manual"] : []), "Reading the wiring diagram"];
+    box.innerHTML = `<div class="steps"></div><div class="bar"><div></div></div><div class="lbl"></div>
+      <details><summary>Details</summary><pre></pre></details>`;
+    runEl = box; logEl = box.querySelector("pre");
+    showProgress({ stage: "", frac: 0, label: steps[0] });
+  }
+  /* {stage, frac 0..1, label} from the worker */
   function showProgress(m) {
-    if (!progEl) return;
-    if (!progT0 || m.frac === 0) progT0 = performance.now();
-    const el = (performance.now() - progT0) / 1000;
-    const left = m.frac > 0.05 && m.frac < 1 ? el / m.frac - el : null;
-    progEl.querySelector(".bar").style.width = (m.frac * 100).toFixed(1) + "%";
-    progEl.querySelector(".lbl").textContent = `${m.stage}: ${m.label}`;
-    progEl.querySelector(".pct").textContent = `${Math.round(m.frac * 100)}%` +
-      (left !== null ? ` · about ${left < 90 ? Math.ceil(left) + " s" : Math.ceil(left / 60) + " min"} left` : "");
+    if (!runEl) return;
+    const at = steps.indexOf(m.label) >= 0 ? steps.indexOf(m.label)
+      : steps.indexOf(m.stage === "repair manual" ? "Reading the repair manual" : "Reading the wiring diagram");
+    runEl.querySelector(".steps").innerHTML = steps.map((t, i) => `<div class="${i < at ? "done" : i === at ? "now" : "todo"}"><span class="mark"></span>${t}</div>`).join("");
+    const inStep = steps.includes(m.label);
+    runEl.querySelector(".bar div").style.width = inStep ? "0" : (m.frac * 100).toFixed(1) + "%";
+    runEl.querySelector(".lbl").textContent = inStep ? "" : `${m.label} · ${Math.round(m.frac * 100)}%`;
   }
   function decisions() { try { return JSON.parse(localStorage.getItem("wired-decisions") || "{}"); } catch (e) { return {}; } }
 
   function startScreen(msg) {
     return new Promise(resolve => {
-      const d = document.createElement("div");
-      d.id = "start";
-      d.style.cssText = "position:fixed;inset:0;background:var(--bg,#fff);z-index:50;display:flex;align-items:center;justify-content:center;font:14px system-ui";
-      d.innerHTML = `<div style="max-width:560px;width:90%">
-        <h2 style="margin:0 0 6px">wired</h2>
-        <p>Open a vehicle wiring diagram PDF. It's read here in your browser (the first time takes a minute or two);
-        nothing is uploaded.</p>
-        ${msg ? `<p style="color:#b00">${msg}</p>` : ""}
-        <p><label>Wiring diagram (PDF)<br><input type="file" id="stPdf" accept="application/pdf"></label></p>
-        <p><label>Optional: the repair manual (PDF, slow) or its <code>.service.json</code><br>
-          <input type="file" id="stSm" accept="application/pdf,application/json,.json"></label></p>
-        <p><button id="stGo" class="nav">Read it</button></p>
-        ${PROGRESS_HTML}
-        <pre id="stLog" style="height:180px;overflow:auto;background:rgba(0,0,0,.05);padding:8px;font-size:11px"></pre></div>`;
-      document.body.appendChild(d);
-      logEl = d.querySelector("#stLog");
-      progEl = d.querySelector("#stProg");
-      d.querySelector("#stGo").onclick = async () => {
-        const f = d.querySelector("#stPdf").files[0], s = d.querySelector("#stSm").files[0];
-        if (!f) { log("pick the wiring diagram PDF first"); return; }
-        d.querySelector("#stGo").disabled = true;
+      const d = screen(`<p class="lead">a car wiring diagram inspector</p>
+        <p class="err" hidden></p>
+        <div class="form">
+          <label class="drop">${FILE_ICON}<b>Drop the wiring diagram PDF here</b><span class="hint">or click to choose a file</span>
+            <span class="file"></span><input type="file" id="stPdf" accept="application/pdf" hidden></label>
+          <details><summary>+ Add the repair manual (optional)</summary>
+            <p>Adds ECU pin descriptions and test values. A repair manual PDF takes several minutes more to read; its
+            <code>.service.json</code> is quick.</p>
+            <label class="pick">Choose file…<input type="file" id="stSm" accept="application/pdf,application/json,.json" hidden></label><span class="smfile"></span></details>
+          <button class="go" id="stGo" disabled>Read it</button>
+        </div>
+        <div class="run" hidden></div>`);
+      const pdf = d.querySelector("#stPdf"), drop = d.querySelector(".drop"), go = d.querySelector("#stGo");
+      const err = t => { const e = d.querySelector(".err"); e.textContent = t || ""; e.hidden = !t; };
+      if (msg) err(msg);
+      const picked = () => { const f = pdf.files[0]; d.querySelector(".file").textContent = f ? f.name : ""; go.disabled = !f; };
+      pdf.onchange = picked;
+      d.querySelector("#stSm").onchange = e => { d.querySelector(".smfile").textContent = (e.target.files[0] || {}).name || ""; };
+      drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+      drop.ondragleave = () => drop.classList.remove("over");
+      drop.ondrop = e => {
+        e.preventDefault(); drop.classList.remove("over");
+        const f = [...e.dataTransfer.files].find(x => /\.pdf$/i.test(x.name) || x.type === "application/pdf");
+        if (!f) return err("That isn't a PDF.");
+        const dt = new DataTransfer(); dt.items.add(f); pdf.files = dt.files; err(""); picked();
+      };
+      go.onclick = async () => {
+        const f = pdf.files[0], sm = d.querySelector("#stSm").files[0];
+        if (!f) return;
+        err("");
+        d.querySelector(".form").hidden = true;
+        const run = d.querySelector(".run"); run.hidden = false;
+        startRun(run, !!sm && !/\.json$/i.test(sm.name));
         try {
-          const g = await buildFrom(f.name, await f.arrayBuffer(), s ? await s.arrayBuffer() : null);
-          d.remove(); logEl = progEl = null; resolve(g);
-        } catch (e) { log("failed: " + e.message); d.querySelector("#stGo").disabled = false; }
+          const g = await buildFrom(f.name, await f.arrayBuffer(), sm ? await sm.arrayBuffer() : null);
+          d.remove(); logEl = runEl = null; resolve(g);
+        } catch (e) {
+          err("Couldn't read it: " + e.message);
+          d.querySelector(".form").hidden = false; run.hidden = true; runEl = null;
+        }
       };
     });
   }
@@ -157,15 +223,11 @@ const Backend = (() => {
     },
     /* browser mode: read the manual again (your answers apply), or open another one */
     async rebuild() {
-      const d = document.createElement("div");
-      d.style.cssText = "position:fixed;inset:0;background:var(--bg,#fff);z-index:50;display:flex;align-items:center;justify-content:center;font:14px system-ui";
-      d.innerHTML = `<div style="max-width:560px;width:90%"><h3>Reading ${current.name} again</h3>${PROGRESS_HTML}
-        <pre id="stLog" style="height:120px;overflow:auto;background:rgba(0,0,0,.05);padding:8px;font-size:11px"></pre></div>`;
-      document.body.appendChild(d);
-      logEl = d.querySelector("#stLog"); progEl = d.querySelector("#stProg"); progT0 = 0;
+      const d = screen(`<p class="lead">Reading ${current.name} again, with your answers applied.</p><div class="run"></div>`);
+      startRun(d.querySelector(".run"), false);
       try {
         return await buildFrom(current.name, current.pdf, current.service ? new TextEncoder().encode(current.service).buffer : null);
-      } finally { d.remove(); logEl = progEl = null; }
+      } finally { d.remove(); logEl = runEl = null; }
     },
     /* canvas positions (layout.worker.js), mode "focus" or "overview": {layout, ms} */
     layout(input, mode) { return layoutCall({ type: "layout", input, mode }); },
