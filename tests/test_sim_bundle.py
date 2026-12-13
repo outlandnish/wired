@@ -57,6 +57,8 @@ def test_webapp_files(tmp_path):
     assert 'rel="manifest"' in html and 'serviceWorker.register("sw.js")' in html
     assert (tmp_path / "LICENSE").exists() and (tmp_path / "THIRD_PARTY_NOTICES.md").exists()   # AGPL: ships its terms
     sw = (tmp_path / "sw.js").read_text()
+    if shutil.which("node"):                              # a syntax error stops the service worker registering
+        subprocess.run(["node", "--check", str(tmp_path / "sw.js")], check=True)
     assert "__VERSION__" not in sw and '"index.html"' in sw and '"icons/icon-512.png"' in sw and '"sw.js"' not in sw
 
 

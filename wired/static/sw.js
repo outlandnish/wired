@@ -12,7 +12,10 @@ self.addEventListener("fetch", e => {
   const r = e.request, u = new URL(r.url), own = u.origin === location.origin;
   if (r.method !== "GET" || !(own || u.hostname === "cdn.jsdelivr.net")) return;
   e.respondWith(caches.match(r, { ignoreSearch: own }).then(hit => hit || fetch(r).then(res => {
-    if (!own && (res.ok || res.type === "opaque")) {            // importScripts() gets opaque responses const copy = res.clone(); caches.open(CDN).then(c => c.put(r, copy)); }
+    if (!own && (res.ok || res.type === "opaque")) {   // importScripts() gets opaque responses
+      const copy = res.clone();
+      caches.open(CDN).then(c => c.put(r, copy));
+    }
     return res;
   })));
 });
