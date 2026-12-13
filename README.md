@@ -1,10 +1,14 @@
 # wired
 
+> [!WARNING]
+> This is a vibe-coded rapid prototype: expect bugs. It has only been tested with Subaru BRZ / Toyota 86 wiring
+> diagrams. Check anything that matters against the manual itself before you cut, splice or probe a wire.
+
 A car wiring diagram inspector. It turns a vehicle electrical wiring diagram (EWD) PDF into one connected graph:
 click any pin, connector, fuse, relay or ground and see where it goes, across every page.
 
 Built on the 2012 Subaru BRZ / Toyota 86 manual. Other Toyota, Lexus, Scion and Toyota-built Subaru manuals use
-the same conventions and should mostly work.
+the same conventions and may work, but are untested.
 
 ## Quick start
 
