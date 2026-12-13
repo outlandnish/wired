@@ -158,8 +158,10 @@
     background: var(--bg); color: var(--ink); cursor: pointer; white-space: nowrap; }
   button.nav:hover { border-color: var(--accent); color: var(--accent); }
   button.nav:disabled { opacity: .45; cursor: default; border-color: var(--line); color: var(--ink); }
-  .pop .acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 12px 8px; }
-  .pop .file { padding: 2px 12px 6px; font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop .file { display: flex; align-items: center; gap: 6px; padding: 2px 12px 8px; font: 12px var(--mono); color: var(--muted); }
+  .pop .file span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button.nav.icon { width: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+  button.nav.icon svg { width: 15px; height: 15px; }
   .pop .h.with { display: flex; align-items: center; justify-content: space-between; }
   .h button.nav { text-transform: none; letter-spacing: normal; }
   .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
@@ -463,10 +465,10 @@ function edgeOK(ei) {
 function renderOpts() {
   const feats = G.features || {};
   let h = `
-    ${Backend.mode === "browser" ? `<div class="h">This manual</div><div class="file" title="${esc(G.source || "")}">${esc(G.source || "")}</div>
-      <div class="acts"><button id="reread" class="nav" title="Read it again with your colour answers applied">Read again</button>
-      ${Backend.hasService ? `<button id="svcDl" class="nav" title="Save the repair manual's .service.json: open it next time instead of the PDF">Download .service.json</button>` : ""}
-      <button id="another" class="nav" title="Forget this manual, its repair manual data, colour answers and options, and go back to the start screen">Close manual</button></div>` : ""}
+    ${Backend.mode === "browser" ? `<div class="h">This manual</div><div class="file"><span title="${esc(G.source || "")}">${esc(G.source || "")}</span>
+      <button id="reread" class="nav icon" title="Read again, with your colour answers applied"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></button>
+      ${Backend.hasService ? `<button id="svcDl" class="nav icon" title="Download the repair manual's .service.json (open it next time instead of the PDF)"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg></button>` : ""}
+      <button id="another" class="nav icon" title="Close manual: forget it, its repair manual data, colour answers and options"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>` : ""}
     <div class="h with">Options <button id="carSave" class="nav" title="Save these as your car's options: the build and wired validate use them">Save as my car</button></div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
