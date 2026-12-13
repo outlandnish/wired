@@ -228,6 +228,29 @@
 .smd { margin: 4px 0 6px; font-size: 13px; }
 .smc table { font-size: 12px; margin-top: 4px; }
 .smc td { padding: 2px 6px 2px 0; vertical-align: top; }
+
+  /* phones: the header wraps to two rows (icons, then search and lists); the inspector covers the view; menus
+     span the screen */
+  @media (max-width: 720px) {
+    body { display: flex; flex-direction: column; }
+    header { position: relative; height: auto; flex-wrap: wrap; gap: 8px; row-gap: 8px; padding: 8px 10px; }
+    header::after { content: ""; order: 9; flex-basis: 100%; height: 0; }
+    #hright { display: contents; }
+    #inspToggle { order: 1; } #brand { order: 2; }
+    #viewSeg { order: 3; margin-left: auto; }
+    header .menu { position: static; order: 4; }
+    #search { order: 10; flex: 1 1 0; min-width: 0; max-width: none; }
+    #sysSel { order: 11; width: 104px; } #partSel { order: 12; width: 88px; }
+    .pop, #qPop { top: 100%; left: 8px; right: 8px; width: auto; max-height: 70vh; }
+    main { flex: 1; min-height: 0; height: auto; grid-template-columns: 1fr; }
+    main.noinsp { grid-template-columns: 1fr; }
+    #side, #center { grid-column: 1; grid-row: 1; }
+    #side { z-index: 10; border-right: 0; }
+    #crumbs .here { max-width: 42vw; }
+    .cvstatus { display: none; }
+    #credit { left: 10px; bottom: 16px; transform: none; }
+    body:has(main:not(.noinsp)) #credit { display: none; }
+  }
 </style>
 </head>
 <body>
