@@ -481,6 +481,7 @@ function renderOpts() {
     try { localStorage.setItem("wired-opts", JSON.stringify(OPT)); } catch (e) {}
     updateOptsBtn();
     refreshAll();
+    fillSystems();                               // systems drawn for another variant come and go
   });
 }
 function updateOptsBtn() {
@@ -980,7 +981,7 @@ function setMode(m) {
 }
 /* Systems: on the canvas, highlight a subsystem or open a network; on a page, go to the system's first page */
 function systemsList() {
-  if (mode === "canvas" && Canvas.ready) return Canvas.systems.filter(x => WiredSim.sectionApplies(G, x.name, OPT)).map(x => [x.name, x.pages]);
+  if (mode === "canvas" && Canvas.ready) return Canvas.systems.filter(x => WiredSim.systemApplies(G, x, OPT)).map(x => [x.name, x.pages]);
   const by = {};
   for (const p of pages) for (const sy of (G.pages[p].system || "").split(" / ").filter(Boolean)) (by[sy] ||= []).push(p);
   return Object.entries(by).sort(([a], [b]) => a.localeCompare(b));

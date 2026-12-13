@@ -281,3 +281,24 @@ def test_brz_overview(brz):
     assert all(l["a"] in ids and l["b"] in ids and l["n"] > 0 for l in o["links"])
     power = next(b["id"] for b in o["boxes"] if b["systems"] == ["Power Source"])
     assert any(power in (l["a"], l["b"]) for l in o["links"])
+
+
+def test_brz_systems_follow_options(brz):
+    # the wiring diagram marks variant pages (Manual / Automatic A/C, w/ / w/o Smart Entry); a system shows when one
+    # of its pages fits the car
+    import json
+    from wired.sim import _Engine
+    g, _ = brz
+    e = _Engine.of(g)
+
+    def shown(options):
+        with e._lock:
+            return set(json.loads(e.ctx.eval("JSON.stringify(WiredSim.canvasModel(M.G).systems.filter(s => WiredSim.systemApplies(M.G, s, "
+                                             + json.dumps(options) + ")).map(s => s.name))")))
+    auto = shown({"Automatic A/C": True, "Smart Entry & Start System": True})
+    manual = shown({"Automatic A/C": False, "Smart Entry & Start System": False})
+    assert "Air Conditioning (Automatic A/C)" in auto and "Air Conditioning (Manual A/C)" not in auto
+    assert "Air Conditioning (Manual A/C)" in manual and "Air Conditioning (Automatic A/C)" not in manual
+    assert "Starting (w/ Smart Entry & Start System)" in auto and "Starting (w/o Smart Entry & Start System)" not in auto
+    assert "Starting (w/o Smart Entry & Start System)" in manual and "Smart Entry & Start System" not in manual
+    assert {"Horn", "Headlight"} <= auto & manual & shown({})

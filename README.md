@@ -127,8 +127,9 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
 - **Vehicle options** (header): pick A/T or M/T, with or without Smart Entry, Automatic or Manual A/C, and
   so on (19 options read from the manual), and wires for other variants are hidden from traces and the graph.
   Wires carry their option tags (`(∗2)`, `(A/T)`, `(M/T)`), resolved through each page's `∗n :` legend, and
-  whole pages inherit their system's variant ("Starting (w/o Smart Entry & Start System)"); systems that don't
-  apply to your car are left out of the canvas's system list.
+  whole pages inherit their system's variant ("Starting (w/o Smart Entry & Start System)"); systems drawn only for
+  another variant (the diagram marks such pages, e.g. Manual vs Automatic A/C) are left out of the overview and
+  the Systems list.
 - **Parts** (header): devices (the ECM, not A33–A36), fuses, relays and grounds. A device opens to every
   connector, each with its face and a pin table (pin, function, wire colour at the pin, where it goes).
 - **Power** (header icon: state, driver inputs, overrides, what's live), a virtual power-up: pick

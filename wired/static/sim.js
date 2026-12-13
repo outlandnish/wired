@@ -39,6 +39,7 @@ var WiredSim = (() => {
     simulate: () => simulate,
     simulateJSON: () => simulateJSON,
     switchClosed: () => switchClosed,
+    systemApplies: () => systemApplies,
     systemsOverview: () => systemsOverview,
     timedGates: () => timedGates
   });
@@ -1317,7 +1318,7 @@ var WiredSim = (() => {
   var OVERVIEW_ENDS = 4;
   function systemsOverview(m, G, options) {
     const byPages = {};
-    for (const s of m.systems) if (sectionApplies(G, s.name, options)) (byPages[s.pages.join(",")] = byPages[s.pages.join(",")] || []).push(s);
+    for (const s of m.systems) if (systemApplies(G, s, options)) (byPages[s.pages.join(",")] = byPages[s.pages.join(",")] || []).push(s);
     const boxes = Object.values(byPages).map((ss) => ({
       id: ss.map((s) => s.name).join(" / "),
       systems: ss.map((s) => s.name),
@@ -1348,6 +1349,9 @@ var WiredSim = (() => {
       const [a, b] = k.split("\0");
       return { a, b, n };
     }) };
+  }
+  function systemApplies(G, s, options) {
+    return s.pages.some((p) => ((G.pages[p] || {}).cond || []).every(([f, v]) => !(f in options) || options[f] === v));
   }
   return __toCommonJS(index_exports);
 })();

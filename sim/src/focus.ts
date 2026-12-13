@@ -2,11 +2,9 @@
    instead of the whole car. focusInput(model, car, seed, view) -> {input (for the layout worker), title, buses}.
    seed: an external pin, a device id, or a bus name (bus view) or system name (system view). */
 
-import { CanvasModel } from "./canvas";
-import { LayoutInput, layoutDevice } from "./canvas";
+import { CanvasModel, CanvasSystem, LayoutInput, layoutDevice } from "./canvas";
 import { Car } from "./query";
 import { Dict, uniq } from "./util";
-import { sectionApplies } from "./sim";
 
 export type FocusView = "signal" | "power" | "bus" | "system";
 export interface Focus {
@@ -94,7 +92,7 @@ export interface Overview { boxes: OverviewBox[]; links: { a: string; b: string;
 
 export function systemsOverview(m: CanvasModel, G: any, options: Dict<boolean>): Overview {
   const byPages: Dict<any[]> = {};
-  for (const s of m.systems) if (sectionApplies(G, s.name, options)) (byPages[s.pages.join(",")] = byPages[s.pages.join(",")] || []).push(s);
+  for (const s of m.systems) if (systemApplies(G, s, options)) (byPages[s.pages.join(",")] = byPages[s.pages.join(",")] || []).push(s);
   const boxes: OverviewBox[] = Object.values(byPages).map(ss => ({
     id: ss.map(s => s.name).join(" / "), systems: ss.map(s => s.name), devices: uniq(ss.flatMap(s => s.devices)),
   })).sort((a, b) => a.id.localeCompare(b.id));
@@ -115,4 +113,10 @@ export function systemsOverview(m: CanvasModel, G: any, options: Dict<boolean>):
     pairs.forEach(k => { count[k] = (count[k] || 0) + 1; });
   }
   return { boxes, links: Object.entries(count).map(([k, n]) => { const [a, b] = k.split("\u0000"); return { a, b, n }; }) };
+}
+
+/* a system applies to a car when one of its pages does: the wiring diagram marks pages drawn for one variant
+   (page.cond, e.g. [["Automatic A/C", false]] for "Air Conditioning (Manual A/C)"); an option not chosen matches */
+export function systemApplies(G: any, s: CanvasSystem, options: Dict<boolean>): boolean {
+  return s.pages.some(p => ((G.pages[p] || {}).cond || []).every(([f, v]: [string, boolean]) => !(f in options) || options[f] === v));
 }
