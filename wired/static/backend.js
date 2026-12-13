@@ -167,8 +167,8 @@ const Backend = (() => {
         return await buildFrom(current.name, current.pdf, current.service ? new TextEncoder().encode(current.service).buffer : null);
       } finally { d.remove(); logEl = progEl = null; }
     },
-    /* canvas positions for WiredSim.layoutInput(model): {layout, cached, ms} */
-    layout(input) { return layoutCall({ type: "layout", input }); },
+    /* canvas positions for WiredSim.layoutInput(model), mode "map" or "regions": {layout, cached, ms} */
+    layout(input, mode) { return layoutCall({ type: "layout", input, mode }); },
     async openAnother() { await idbPut("manual", null); location.reload(); },
   };
 })();

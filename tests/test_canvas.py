@@ -38,10 +38,10 @@ def test_small_graph():
          "pages": {"1": {"system": "Power Source"}, "2": {"system": "Lamp / Fog Light"}}}
     m = canvas_model(g)
     assert [s["name"] for s in m["systems"]] == ["Fog Light", "Lamp", "Power Source"]
-    parts = {p["id"]: p for p in m["parts"]}
-    assert set(parts) == {"B", "L", "M", "GND:X"}                       # the joint is a pass-through
-    assert parts["GND:X"]["pins"][0]["id"] == "GND:X"
-    assert parts["L"]["systems"] == ["Fog Light", "Lamp"] and parts["B"]["home"] == "Power Source"
+    devs = {d["id"]: d for d in m["devices"]}
+    assert set(devs) == {"Battery", "Lamp", "Fog lamp", "GND:X"}         # the joint is a pass-through
+    assert devs["GND:X"]["pins"][0]["id"] == "GND:X"
+    assert devs["Lamp"]["systems"] == ["Fog Light", "Lamp"] and devs["Battery"]["titles"] == ["Power Source"]
     links = {(l["a"], l["b"]): l for l in m["links"]}
     assert set(links) == {("B-1", "L-1"), ("B-1", "M-1"), ("L-1", "M-1"), ("GND:X", "L-2")}
     bl = links[("B-1", "L-1")]
@@ -108,8 +108,8 @@ def test_brz_links_join_pins_only(brz):
             assert N[end]["kind"] in ("pin", "ground"), l
             assert N[end].get("ctype") not in ("jb", "joint", "junction"), l
         assert all(N[v]["kind"] == "pin" for v in l["via"])
-    part_pins = {p["id"] for part in m["parts"] for p in part["pins"]}
-    assert {e for l in m["links"] for e in (l["a"], l["b"])} <= part_pins
+    device_pins = {p["id"] for d in m["devices"] for p in d["pins"]}
+    assert {e for l in m["links"] for e in (l["a"], l["b"])} <= device_pins
     assert len({(l["a"], l["b"]) for l in m["links"]}) == len(m["links"])
 
 
@@ -134,9 +134,13 @@ def test_brz_systems_and_homes(brz):
     g, m = brz
     titles = {s for p in g["pages"].values() for s in (p.get("system") or "").split(" / ") if s}
     assert {s["name"] for s in m["systems"]} == titles
-    parts = {p["id"]: p for p in m["parts"]}
-    assert not set(parts) & {c for c, x in g["components"].items() if x["type"] in ("joint", "jb", "junction", "meta")}
-    assert parts["A33"]["name"] == "ECM" and len(parts["A33"]["systems"]) > 3
-    assert "Engine Control" in parts["A33"]["home"].split(" / ")
+    devs = {d["id"]: d for d in m["devices"]}
+    connectors = [c for d in m["devices"] for c in d["connectors"]]
+    assert len(connectors) == len(set(connectors))                        # each connector in one device
+    assert not set(connectors) & {c for c, x in g["components"].items() if x["type"] in ("joint", "jb", "junction", "meta")}
+    assert devs["ECM"]["connectors"] == ["A33", "A34", "A35", "A36"] and len(devs["ECM"]["systems"]) > 3
+    assert "Engine Control" in devs["ECM"]["titles"][0].split(" / ")
+    meter = devs["Combination Meter Assembly"]["connectors"]                # blocks drawn inside it join it
+    assert "DIODE:p84-2" in meter and not any(d.startswith("Diode in Combination Meter") for d in devs)
     horn = next(s for s in m["systems"] if s["name"] == "Horn")
-    assert {"RELAY:HORN", "A49"} <= set(horn["components"])
+    assert {"HORN relay", "High Pitched Horn Assembly"} <= set(horn["devices"])

@@ -87,16 +87,26 @@
   .cv .clusters rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
   .cvlabels div { position: absolute; left: 0; top: 0; margin: 4px 8px; padding: 1px 5px; border-radius: 4px; font-weight: 600;
     color: var(--muted); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
-  .cv .routes path { fill: none; stroke-width: 1.2px; vector-effect: non-scaling-stroke; stroke-opacity: .85; }
-  .cv .part rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; cursor: pointer; }
-  .cv .part.on rect { stroke: var(--accent); stroke-width: 2.5px; }
-  .cv .part text { pointer-events: none; font-size: 9px; }
-  .cv .part .pid { font: 600 9px var(--mono); fill: var(--ink); }
-  .cv .part .pname { fill: var(--muted); }
-  .cv.far .part text { display: none; }
+  .cv .wires path { fill: none; stroke-width: 1.2px; vector-effect: non-scaling-stroke; stroke-opacity: .85; }
+  .cv .wires path.cross { stroke-opacity: .35; }
+  .cv .wires path.sel { stroke: var(--accent) !important; stroke-width: 2.5px; stroke-opacity: 1; }
+  .cv .device rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; cursor: pointer; }
+  .cv .device.on rect { stroke: var(--accent); stroke-width: 2.5px; }
+  .cv .device text { pointer-events: none; }
+  .cv .device .name { font: 600 10px sans-serif; fill: var(--ink); }
+  .cv .device .conn { font: 8px var(--mono); fill: var(--muted); }
+  .cv.far .device text { display: none; }
+  .cv.focus .device:not(.lit), .cv.focus .pin:not(.lit) { opacity: .18; }
+  .cv.focus .wires path:not(.lit):not(.sel) { stroke-opacity: .06; }
+  .cv.focus .wires path.lit { stroke-opacity: 1; stroke-width: 1.8px; }
+  .cv.focus .device.lit rect { stroke: var(--ink); stroke-width: 1.6px; }
   .cv .pin circle { fill: var(--muted); cursor: pointer; }
   .cv .pin text { font: 7px var(--mono); fill: var(--ink); pointer-events: none; }
   .cv .pin.on circle { fill: var(--accent); r: 4px; }
+  .item[data-lit] .sub { flex-shrink: 0; margin-left: auto; }
+  #cvLit .chip { display: inline-flex; gap: 4px; align-items: center; padding: 1px 4px 1px 8px; border-radius: 10px;
+    background: var(--accent-soft); color: var(--ink); font-size: 12px; }
+  #cvLit .chip button { border: 0 !important; background: none !important; padding: 0 4px !important; }
   .cvstatus { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: var(--muted); pointer-events: none; }
   #schem { flex: 1; overflow: auto; display: none; padding: 14px 18px 40px; }
   #schem.on { display: block; }
@@ -207,6 +217,8 @@
       <button id="prev">‹</button><button id="next">›</button>
       <span class="code" id="pno"></span>
       <span class="seg"><button id="mPage" class="on">Page</button><button id="mCanvas">Canvas</button><button id="mSchem" hidden>Schematic</button></span>
+      <select id="cvMode" title="Canvas layout"><option value="regions">Subsystem regions</option><option value="map">Connection map</option></select>
+      <span id="cvLit"></span>
       <span id="pageTools"><button id="zout">−</button> <button id="zin">+</button></span>
       <span id="schemTools" style="display:none">follow through devices
         <select id="depth"><option value="0">off</option><option value="1" selected>1 hop</option><option value="2">2 hops</option></select>
@@ -495,6 +507,7 @@ function updateOptsBtn() {
 function refreshAll() {
   runSim();
   if (leftTab === "power" && !$("#q").value.trim()) setTimeout(renderPower, 0);
+  if (leftTab === "systems" && mode === "canvas") renderCanvasSystems();
   const keep = sel;
   SILENT = true;
   try {
@@ -952,6 +965,7 @@ function setMode(m, fromHistory) {
   $("#schem").classList.toggle("on", m === "schem");
   $("#canvas").classList.toggle("on", m === "canvas");
   for (const id of ["#prev", "#next", "#pno", "#ptitle"]) $(id).style.display = m === "page" ? "" : "none";
+  for (const id of ["#cvMode", "#cvLit"]) $(id).style.display = m === "canvas" ? "" : "none";
   $("#pageTools").style.display = m === "page" ? "" : "none";
   $("#schemTools").style.display = m === "schem" ? "" : "none";
   if (m === "schem") {
@@ -963,18 +977,31 @@ function setMode(m, fromHistory) {
     else $("#schem").innerHTML = '<div class="empty">Select a component or pin.</div>';
   } else if (m === "canvas") showCanvas();
   else drawOverlay();
+  if (leftTab === "systems") renderSystems();
 }
 let canvasMounted = false;
+const cvModeSaved = () => { try { return localStorage.getItem("wired-canvas-mode") || "regions"; } catch (e) { return "regions"; } };
 function showCanvas() {
-  if (!canvasMounted) {
-    canvasMounted = true;
-    Canvas.mount($("#canvas"), G, {
-      colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
-      onPart: id => id ? selectComp(id) : Canvas.select(null),
-      onPin: selectPin,
-    }).then(() => sel && Canvas.select(sel.id), e => { $("#canvas").textContent = "layout failed: " + e.message; });
-  }
+  if (canvasMounted) return;
+  canvasMounted = true;
+  $("#cvMode").value = cvModeSaved();
+  Canvas.mount($("#canvas"), G, {
+    colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
+    onDevice: d => !d ? Canvas.select(null) : d.connectors.length === 1 ? selectComp(d.connectors[0]) : selectDevice(d.name),
+    onPin: selectPin,
+  }, $("#cvMode").value).then(() => { if (sel) Canvas.select(sel.id); if (leftTab === "systems") renderSystems(); },
+    e => { $("#canvas").textContent = "layout failed: " + e.message; });
 }
+function highlightSystem(name) {
+  Canvas.highlight(name);
+  $("#cvLit").innerHTML = name ? `<span class="chip">${esc(name)} <button id="cvLitX" title="Clear (Esc)">×</button></span>` : "";
+  if (name) $("#cvLitX").onclick = () => highlightSystem(null);
+  $("#left").querySelectorAll("[data-lit]").forEach(e => e.classList.toggle("on", e.dataset.lit === name));
+}
+$("#cvMode").onchange = e => {
+  try { localStorage.setItem("wired-canvas-mode", e.target.value); } catch (err) {}
+  Canvas.relayout(e.target.value);
+};
 $("#mPage").onclick = () => setMode("page");
 $("#mSchem").onclick = () => setMode("schem");
 $("#mCanvas").onclick = () => setMode("canvas");
@@ -1365,7 +1392,17 @@ function selectDevice(name) {
   bindInsp();
   if (SILENT) return;
   if (mode === "schem") renderSchematic(codes[0], null);
+  else if (mode === "canvas") Canvas.select(codes[0]);
   else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
+}
+
+function renderCanvasSystems() {
+  const lit = Canvas.highlighted;
+  $("#left").innerHTML = tabsHTML() + `<div class="h">Highlight a subsystem</div>` +
+    Canvas.systems.filter(s => WiredSim.sectionApplies(G, s.name, OPT)).map(s => `<div class="item${s.name === lit ? " on" : ""}" data-lit="${esc(s.name)}">
+      <span>${esc(s.name)}</span><span class="sub">${s.devices.length}</span></div>`).join("");
+  bindTabs();
+  $("#left").querySelectorAll("[data-lit]").forEach(e => e.onclick = () => highlightSystem(Canvas.highlighted === e.dataset.lit ? null : e.dataset.lit));
 }
 
 /* a device's own inner element (an LED, resistor, lamp, internal block): listed with its device, not as a part */
@@ -1381,6 +1418,7 @@ function partsOnPages(ps) {
   return { devs, fr };
 }
 function renderSystems() {
+  if (mode === "canvas") return renderCanvasSystems();
   const bySys = {};
   for (const p of pages) (bySys[G.pages[p].system || "Other"] ||= []).push(p);
   let h = tabsHTML();
@@ -1445,6 +1483,7 @@ document.addEventListener("keydown", e => {
   if (mode === "page" && (e.key === "ArrowLeft" || e.key === "[")) $("#prev").click();
   if (mode === "page" && (e.key === "ArrowRight" || e.key === "]")) $("#next").click();
   if (e.key === "/") { e.preventDefault(); $("#q").focus(); }
+  if (mode === "canvas" && e.key === "Escape") highlightSystem(null);
   if (mode === "schem" && (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft"))) { e.preventDefault(); navGo(nav.i - 1); }
 });
 

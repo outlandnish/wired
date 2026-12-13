@@ -48,6 +48,15 @@ secondary "source" view.
 - **Renderer:** start with SVG through d3 plus level-of-detail culling (parts as outlines when
   zoomed out, pins only when zoomed in, only what's in view). Switch to canvas rendering only if
   M2's performance check fails.
+- **Devices, not connectors (revised after M2):** one box per device. A device's connectors
+  (ECM: A33–A36) and blocks drawn inside it ("Diode in Combination Meter Assembly") merge into
+  one box, with pins grouped by connector. All pin-to-pin connections are drawn, including
+  between subsystems.
+- **Two layouts, compared before choosing (revised after M2):** "Subsystem regions" (each page
+  title's devices together, devices drawn under 3+ titles in a central shared band) and
+  "Connection map" (one layout of the whole car). Toggle in the toolbar.
+- **Highlight, never move the camera (revised after M2):** selecting a subsystem highlights its
+  devices, pins and wires and dims the rest. Zoom stays with the user.
 
 ## Milestones
 
@@ -73,10 +82,10 @@ New mode beside page view, replacing schematic: pan, zoom, level of detail. Done
 whole BRZ renders and pans and zooms smoothly on a laptop. If not, move drawing to canvas here.
 
 ### M3. System list and focus
-Left panel lists systems (hide ones the selected options exclude). Picking one, or
-double-clicking its cluster, zooms to it and greys out everything outside it: parts, pins and
-links. A part in many systems lights only its pins that belong to the focused system. Esc or a
-focus chip clears focus without moving the camera.
+Left panel lists systems (hide ones the selected options exclude). Picking one highlights it
+and dims everything outside it: devices, pins and wires. The camera doesn't move. A device in
+many systems lights only its pins that belong to that system. Esc or the chip clears it.
+(Done with the post-M2 rework.)
 
 ### M4. State panel and power
 One panel: configuration summary (from `#opts`) at the top, power state, driver inputs.

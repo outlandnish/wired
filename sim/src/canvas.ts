@@ -1,4 +1,4 @@
-/* What the canvas view draws: systems, parts (J/B, joint and junction pins are pass-throughs, listed in `via`)
+/* What the canvas view draws: systems, devices (J/B, joint and junction pins are pass-throughs, listed in `via`)
    and pin-to-pin links. Independent of options and power state; variant wires carry `cond`. */
 
 import { Graph } from "./sim";
@@ -6,53 +6,70 @@ import { Dict, PASS, num, uniq, splitSystems } from "./util";
 
 const NOT_PARTS = new Set([...PASS, "meta"]);
 
-export interface CanvasSystem { name: string; pages: number[]; components: string[] }
-export interface CanvasPin { id: string; pin: string; name?: string; dir?: "in" | "out"; systems: string[] }
-export interface CanvasPart { id: string; name: string; type: string; pins: CanvasPin[]; systems: string[]; home: string | null }
+export interface CanvasSystem { name: string; pages: number[]; devices: string[] }
+export interface CanvasPin { id: string; pin: string; connector: string; name?: string; dir?: "in" | "out"; systems: string[] }
+export interface CanvasDevice {
+  id: string; name: string; type: string; connectors: string[]; pins: CanvasPin[]; systems: string[];
+  titles: string[];                  // page titles it's drawn under ("ABS / TRAC / VSC"), most pages first
+}
 export interface CanvasNet { ends: string[]; via: string[]; edges: number[]; colours: string[]; pages: number[]; offpage?: string[] }
 export interface CanvasLink {
   a: string; b: string; nets: number[];
   colours: string[]; pages: number[]; via: string[]; edges: number[];
   cond?: [string, boolean][];        // options every drawing of this link needs
-  internal?: boolean;
+  internal?: boolean;                // both ends on one device
 }
-export interface CanvasModel { systems: CanvasSystem[]; parts: CanvasPart[]; links: CanvasLink[]; nets: CanvasNet[] }
+export interface CanvasModel { systems: CanvasSystem[]; devices: CanvasDevice[]; links: CanvasLink[]; nets: CanvasNet[] }
 
 const push = <T>(d: Dict<T[]>, k: string, v: T) => { (d[k] = d[k] || []).push(v); };
 const IO: Dict<"in" | "out"> = { input: "in", output: "out" };
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
 export function canvasModel(G: Graph & Dict<any>): CanvasModel {
   const N = G.nodes, E = G.edges, C = G.components;
 
-  const pageSys: Dict<string[]> = {}, sysPages: Dict<number[]> = {}, sysComps: Dict<string[]> = {};
+  const pageSys: Dict<string[]> = {}, sysPages: Dict<number[]> = {};
   for (const [p, pg] of Object.entries(G.pages || {}) as [string, any][]) {
     pageSys[p] = splitSystems(pg && pg.system);
     for (const s of pageSys[p]) push(sysPages, s, +p);
   }
   const sysOf = (pages: number[]) => uniq(pages.flatMap(p => pageSys[p] || [])).sort();
-  for (const c of Object.values(C) as any[]) for (const s of sysOf(c.pages || [])) push(sysComps, s, c.id);
-  const systems = Object.keys(sysPages).sort().map(name => ({
-    name, pages: sysPages[name].sort((a, b) => a - b), components: (sysComps[name] || []).sort(num),
-  }));
 
-  const parts: CanvasPart[] = [];
-  for (const c of (Object.values(C) as any[]).sort((a, b) => num(a.id, b.id))) {
-    if (NOT_PARTS.has(c.type)) continue;
-    let pinIds: string[] = (c.pins || []).filter((p: string) => N[p]);
-    if (!pinIds.length && (N[c.id] || {}).kind === "ground") pinIds = [c.id];
-    const pins = pinIds.map(p => {
-      const n = N[p], r: CanvasPin = { id: p, pin: n.pin || "", systems: sysOf(uniq((n.at || []).map((a: any) => a[0]))) };
-      const name = n.func || (n.sm && n.sm.symbol), dir = IO[((n.sm && n.sm.io) || "").toLowerCase()];
-      if (name) r.name = name;
-      if (dir) r.dir = dir;
-      return r;
-    });
-    // home: the page title (systems drawn together, "ABS / TRAC / VSC") most of its pages have; ties to the shorter title
+  // one device per name: a part's connectors (the ECM's A33-A36), and blocks drawn inside it ("Diode in X")
+  const comps = (Object.values(C) as any[]).filter(c => !NOT_PARTS.has(c.type)).sort((a, b) => num(a.id, b.id));
+  const names = new Set(comps.map(c => squash(c.name || c.id)));
+  const deviceOf = (c: any) => {
+    const n = squash(c.name || c.id), m = / in (.+)$/.exec(n);
+    return m && names.has(m[1]) ? m[1] : n;
+  };
+  const byDevice: Dict<any[]> = {};
+  for (const c of comps) push(byDevice, deviceOf(c), c);
+
+  const devices: CanvasDevice[] = Object.entries(byDevice).map(([name, cs]) => {
+    const pins: CanvasPin[] = [];
+    for (const c of cs) {
+      let ids: string[] = (c.pins || []).filter((p: string) => N[p]);
+      if (!ids.length && (N[c.id] || {}).kind === "ground") ids = [c.id];
+      for (const p of ids) {
+        const n = N[p], r: CanvasPin = { id: p, pin: n.pin || "", connector: c.id, systems: sysOf(uniq((n.at || []).map((a: any) => a[0]))) };
+        const label = n.func || (n.sm && n.sm.symbol), dir = IO[((n.sm && n.sm.io) || "").toLowerCase()];
+        if (label) r.name = label;
+        if (dir) r.dir = dir;
+        pins.push(r);
+      }
+    }
+    const pages: number[] = uniq(cs.flatMap(c => c.pages || []));
     const count: Dict<number> = {};
-    for (const p of c.pages || []) if (pageSys[p] && pageSys[p].length) { const t = pageSys[p].join(" / "); count[t] = (count[t] || 0) + 1; }
-    const home = Object.keys(count).sort((a, b) => count[b] - count[a] || a.length - b.length || a.localeCompare(b))[0] || null;
-    parts.push({ id: c.id, name: c.name || c.id, type: c.type, pins, systems: sysOf(c.pages || []), home });
-  }
+    for (const p of pages) if ((pageSys[p] || []).length) { const t = pageSys[p].join(" / "); count[t] = (count[t] || 0) + 1; }
+    const titles = Object.keys(count).sort((a, b) => count[b] - count[a] || a.length - b.length || a.localeCompare(b));
+    const types = uniq(cs.map(c => c.type));
+    return { id: name, name, type: types.length === 1 ? types[0] : "part", connectors: cs.map(c => c.id), pins, systems: sysOf(pages), titles };
+  }).sort((a, b) => num(a.id, b.id));
+  const devOfPin: Dict<string> = {};
+  for (const d of devices) for (const p of d.pins) devOfPin[p.id] = d.id;
+  const systems = Object.keys(sysPages).sort().map(name => ({
+    name, pages: sysPages[name].sort((a, b) => a - b), devices: devices.filter(d => d.systems.includes(name)).map(d => d.id),
+  }));
 
   // nets: wires joined through every node that isn't an end (pin of a part, ground) or a dead end (unlinked ref)
   const isEnd = (id: string) => { const n = N[id] || {}; return n.kind === "ground" || (n.kind === "pin" && !PASS.has(n.ctype)); };
@@ -92,10 +109,10 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
     const per = drawings.map(d => new Set(d.flatMap(i => (E[i].cond || []).map((c: any) => JSON.stringify(c)))));
     const cond = [...per[0]].filter(c => per.every(p => p.has(c))).sort().map(c => JSON.parse(c));
     if (cond.length) link.cond = cond;
-    if (es.every(i => E[i].kind === "internal")) link.internal = true;
+    if (devOfPin[a] === devOfPin[b]) link.internal = true;
     links.push(link);
   }
-  return { systems, parts, links, nets };
+  return { systems, devices, links, nets };
 }
 
 /* the wires of one net that can carry a to b: drop the other ends, prune loose stubs (to arrows, shields, nothing),
@@ -120,7 +137,7 @@ function wiresBetween(E: any[], es: number[], a: string, b: string, ends: Set<st
 }
 
 export interface LayoutInput {
-  parts: { id: string; name: string; home: string | null; rank: number; pins: { id: string; label: string; dir?: "in" | "out" }[] }[];
+  devices: { id: string; name: string; titles: string[]; rank: number; pins: { id: string; label: string; dir?: "in" | "out" }[] }[];
   nets: string[][];
 }
 const RANK: Dict<number> = { fuse: 0, relay: 1, ground: 3 };       // supply on the left, ground on the right
@@ -128,12 +145,18 @@ const RANK: Dict<number> = { fuse: 0, relay: 1, ground: 3 };       // supply on 
 /* what the layout worker needs: positions depend on nothing else, so this is also its cache key */
 export function layoutInput(m: CanvasModel): LayoutInput {
   return {
-    parts: m.parts.map(p => ({
-      id: p.id, name: p.name, home: p.home, rank: RANK[p.type] ?? 2,
-      pins: p.pins.map(x => ({ id: x.id, label: x.name || x.pin, ...(x.dir ? { dir: x.dir } : {}) })),
+    devices: m.devices.map(d => ({
+      id: d.id, name: d.name, titles: d.titles, rank: RANK[d.type] ?? 2,
+      pins: d.pins.map(x => ({ id: x.id, label: pinLabel(x, d.connectors.length > 1), ...(x.dir ? { dir: x.dir } : {}) })),
     })),
     nets: m.nets.filter(n => n.ends.length > 1).map(n => n.ends),
   };
+}
+
+/* "1 +B2", or "A33-1 +B2" on a device with several connectors; unnumbered pins ("*p327T6") by name only */
+export function pinLabel(x: CanvasPin, withConnector: boolean): string {
+  const num = x.pin.startsWith("*") ? "" : withConnector ? `${x.connector}-${x.pin}` : x.pin;
+  return [num, x.name].filter(Boolean).join(" ");
 }
 
 export function canvasModelJSON(G: Graph): string {

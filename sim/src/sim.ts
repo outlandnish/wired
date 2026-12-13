@@ -104,6 +104,12 @@ function findEcuOutputs(G: Graph): EcuOutput[] {
   return out.sort((a, b) => num(a.relay, b.relay) || num(a.driver, b.driver));
 }
 
+/* repair manual sections written for one variant (graph.section_variants, from wired/sim.py) */
+export function sectionApplies(G: Graph, system: string, options: Dict<boolean>): boolean {
+  return (G.section_variants || []).every(([rx, flags, f, v]) =>
+    !(new RegExp(rx, flags).test(system || "") && f in options && options[f] !== v));
+}
+
 export function ecuOutputs(m: Model): EcuOutput[] {
   return m.ecuOutputs;
 }
@@ -234,10 +240,7 @@ class Run {
   }
 
   /* repair manual sections written for one variant (graph.section_variants, from wired/sim.py) */
-  sectionApplies(system: string): boolean {
-    return (this.G.section_variants || []).every(([rx, flags, f, v]) =>
-      !(new RegExp(rx, flags).test(system || "") && f in this.options && this.options[f] !== v));
-  }
+  sectionApplies(system: string): boolean { return sectionApplies(this.G, system, this.options); }
 
   pinInCar(pid: string): boolean {
     const mine = (this.m.adj[pid] || []).map(([, i]) => i);

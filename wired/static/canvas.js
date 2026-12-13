@@ -1,58 +1,67 @@
 /* The whole-car canvas: WiredSim.canvasModel laid out by layout.worker.js, drawn as SVG with d3.
-   Canvas.mount(el, graph, {colour, onPart, onPin}); Canvas.select(id) highlights a part or pin. */
+   Canvas.mount(el, graph, {colour, onDevice, onPin}, mode); select(pinOrDeviceId); highlight(systemName | null). */
 const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
+  const MARGIN = 200, STUB = 18;
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
-  const pinLabel = x => x.pin.startsWith("*") ? x.name || "" : [x.pin, x.name].filter(Boolean).join(" ");   // "*p327T6": unnumbered
-  const MARGIN = 200;
-  let svg, scene, zoom, layout, model, hooks, el, badge, labels;
-  let t = d3.zoomIdentity, raf = 0, selected = null, selectedPart = null;
-  let parts = [], routes = [], pinsOf = {}, partOfPin = {};
+  let el, hooks, model, layout, svg, scene, zoom, badge, labels;
+  let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
+  let devices = [], wires = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
   const visible = (b, v) => b.x < v.x1 && b.x + b.w > v.x0 && b.y < v.y1 && b.y + b.h > v.y0;
+  const bbox = pts => {
+    const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]), x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  };
+  // a wire between clusters: out of each pin on its side, then across
+  const elbow = (a, b) => {
+    const ax = a.x + (a.side === "E" ? STUB : -STUB), bx = b.x + (b.side === "E" ? STUB : -STUB), mx = (ax + bx) / 2;
+    return [[a.x, a.y], [ax, a.y], [mx, a.y], [mx, b.y], [bx, b.y], [b.x, b.y]];
+  };
 
-  async function mount(target, graph, h) {
+  async function mount(target, graph, h, mode) {
     el = target; hooks = h;
-    badge = d3.select(el).append("div").attr("class", "cvstatus").text("laying out…");
     model = WiredSim.canvasModel(graph);
-    const r = await Backend.layout(WiredSim.layoutInput(model));
-    layout = r.layout;
-    badge.text(r.cached ? "layout from cache" : `layout ${r.ms} ms`);
-
-    const colourOf = {};
-    for (const l of model.links) colourOf[l.a + "|" + l.b] = colourOf[l.b + "|" + l.a] = l.colours[0] || "";
-    parts = model.parts.map(p => {
-      const b = layout.parts[p.id];
-      return { ...p, ...b, label: fitText(p.name, b.w - 12, 4.6) };
-    });
-    for (const p of parts) {
-      pinsOf[p.id] = p.pins.map(x => ({ ...x, ...layout.ports[x.id], label: pinLabel(x) }));
-      for (const x of p.pins) partOfPin[x.id] = p.id;
-    }
-    routes = layout.routes.map((r, i) => {
-      const xs = r.points.map(q => q[0]), ys = r.points.map(q => q[1]);
-      const x = Math.min(...xs), y = Math.min(...ys);
-      return { id: i, d: "M" + r.points.join("L"), colour: hooks.colour(colourOf[r.a + "|" + r.b]), x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
-    });
-
+    for (const l of model.links) linkOf[l.a + "|" + l.b] = linkOf[l.b + "|" + l.a] = l;
+    for (const s of model.systems) systemOf[s.name] = { devices: new Set(s.devices), pages: new Set(s.pages) };
+    pinIds = new Set(model.devices.flatMap(d => d.pins.map(x => x.id)));
+    badge = d3.select(el).append("div").attr("class", "cvstatus");
     svg = d3.select(el).insert("svg", ".cvstatus").attr("class", "cv");
     scene = svg.append("g");
-    const clusters = Object.entries(layout.clusters);
-    scene.append("g").attr("class", "clusters").selectAll("rect").data(clusters).join("rect")
-      .attr("x", d => d[1].x).attr("y", d => d[1].y).attr("width", d => d[1].w).attr("height", d => d[1].h).attr("rx", 14);
-    // HTML, so a long title is cut to its box at any zoom
-    labels = d3.select(el).insert("div", ".cvstatus").attr("class", "cvlabels").selectAll("div").data(clusters).join("div")
-      .text(d => d[0]).attr("title", d => d[0]);
-    for (const c of ["routes", "parts", "pins"]) scene.append("g").attr("class", c);
-
-    zoom = d3.zoom().scaleExtent([0.02, 2.5]).on("zoom", ev => {
-      t = ev.transform;
-      scene.attr("transform", t);
-      schedule();
-    });
+    for (const c of ["clusters", "wires", "devices", "pins"]) scene.append("g").attr("class", c);
+    labels = d3.select(el).insert("div", ".cvstatus").attr("class", "cvlabels");
+    zoom = d3.zoom().scaleExtent([0.02, 2.5]).on("zoom", ev => { t = ev.transform; scene.attr("transform", t); schedule(); });
     svg.call(zoom).on("dblclick.zoom", null);
-    svg.on("click", ev => { if (ev.target === svg.node()) hooks.onPart(null); });
+    svg.on("click", ev => { if (ev.target === svg.node()) hooks.onDevice(null); });
     new ResizeObserver(schedule).observe(el);
+    await relayout(mode);
+    Backend.layout(WiredSim.layoutInput(model), mode === "map" ? "regions" : "map").catch(() => {});     // warm the other mode's cache
+  }
+
+  let want = null;
+  async function relayout(mode) {
+    want = mode;
+    badge.text(mode === "map" ? "laying out the whole car (first time ~15 s)…" : "laying out…");
+    const r = await Backend.layout(WiredSim.layoutInput(model), mode);
+    if (want !== mode) return;                 // switched again while this one ran
+    layout = r.layout;
+    badge.text(r.cached ? "layout from cache" : `layout ${r.ms} ms`);
+    devices = model.devices.map(d => ({ ...d, ...layout.devices[d.id], label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) }));
+    for (const d of devices) {
+      pinsOf[d.id] = d.pins.map(x => ({ ...x, ...layout.ports[x.id], label: WiredSim.pinLabel(x, d.connectors.length > 1) }));
+      for (const id of [...d.connectors, ...d.pins.map(x => x.id)]) deviceOf[id] = d.id;
+    }
+    const wire = (i, a, b, points) => {
+      const link = linkOf[a + "|" + b] || { colours: [], pages: [] };
+      return { id: i, a, b, link, d: "M" + points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(points) };
+    };
+    wires = [...layout.routes.map((r, i) => wire("r" + i, r.a, r.b, r.points)),
+             ...layout.cross.map((c, i) => wire("c" + i, c.a, c.b, elbow(layout.ports[c.a], layout.ports[c.b])))];
+    const clusters = Object.entries(layout.clusters);
+    scene.select(".clusters").selectAll("rect").data(clusters, d => d[0]).join("rect")
+      .attr("x", d => d[1].x).attr("y", d => d[1].y).attr("width", d => d[1].w).attr("height", d => d[1].h).attr("rx", 14);
+    labels.selectAll("div").data(clusters, d => d[0]).join("div").text(d => d[0]).attr("title", d => d[0]);
+    for (const c of ["wires", "devices", "pins"]) scene.select("." + c).selectAll("*").remove();
     fit();
   }
 
@@ -63,40 +72,56 @@ const Canvas = (() => {
 
   function schedule() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); }
 
+  const sys = () => lit && systemOf[lit];
+  const deviceLit = d => !lit || sys().devices.has(d.id);
+  const pinLit = x => !lit || x.systems.includes(lit);
+  const wireLit = w => !lit || w.link.pages.some(p => sys().pages.has(p));
+  const wireSel = w => [w.a, w.b].some(p => p === selected || (!pinSelected && deviceOf[p] === selectedDevice));
+
   function draw() {
+    if (!layout) return;
     const k = t.k, [x0, y0] = t.invert([-MARGIN, -MARGIN]), [x1, y1] = t.invert([el.clientWidth + MARGIN, el.clientHeight + MARGIN]);
     const v = { x0, y0, x1, y1 };
-    svg.classed("far", k < LOD.names);
-    labels.style("transform", d => `translate(${t.applyX(d[1].x)}px, ${t.applyY(d[1].y)}px)`)
+    svg.classed("far", k < LOD.names).classed("focus", !!lit);
+    labels.selectAll("div").style("transform", d => `translate(${t.applyX(d[1].x)}px, ${t.applyY(d[1].y)}px)`)
       .style("max-width", d => `${d[1].w * k - 16}px`).style("display", d => d[1].w * k < 64 ? "none" : null);
-    const shownParts = parts.filter(p => visible(p, v));
+    const shown = devices.filter(d => visible(d, v));
 
-    scene.select(".routes").selectAll("path").data(k >= LOD.wires ? routes.filter(r => visible(r, v)) : [], d => d.id)
-      .join("path").attr("d", d => d.d).style("stroke", d => d.colour);
+    const far = k < LOD.wires;
+    scene.select(".wires").selectAll("path").data(wires.filter(w => visible(w, v) && (!far || wireSel(w) || (lit && wireLit(w)))), d => d.id)
+      .join("path").attr("d", d => d.d).style("stroke", d => d.colour)
+      .classed("cross", d => d.id[0] === "c").classed("lit", wireLit)
+      .classed("sel", wireSel);
 
-    scene.select(".parts").selectAll("g").data(shownParts, d => d.id)
-      .join(enter => enter.append("g").attr("class", "part")
+    scene.select(".devices").selectAll("g").data(shown, d => d.id)
+      .join(enter => enter.append("g").attr("class", "device")
         .call(g => g.append("rect").attr("x", d => d.x).attr("y", d => d.y).attr("width", d => d.w).attr("height", d => d.h).attr("rx", 3))
-        .call(g => g.append("text").attr("class", "pid").attr("x", d => d.x + 6).attr("y", d => d.y + 11).text(d => d.id))
-        .call(g => g.append("text").attr("class", "pname").attr("x", d => d.x + 6).attr("y", d => d.y + 22).text(d => d.label))
-        .on("click", (ev, d) => { ev.stopPropagation(); hooks.onPart(d.id); }))
-      .classed("on", d => d.id === selectedPart);
+        .call(g => g.append("text").attr("class", "name").attr("x", d => d.x + 6).attr("y", d => d.y + 14).text(d => d.label))
+        .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + 25).text(d => fitText(d.connectors.join(" "), d.w - 12, 5.4)))
+        .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); }))
+      .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit);
 
-    const pins = k >= LOD.pins ? shownParts.flatMap(p => pinsOf[p.id]) : [];
+    const pins = k >= LOD.pins ? shown.flatMap(d => pinsOf[d.id]) : [];
     scene.select(".pins").selectAll("g").data(pins, d => d.id)
       .join(enter => enter.append("g").attr("class", "pin")
         .call(g => g.append("circle").attr("cx", d => d.x).attr("cy", d => d.y).attr("r", 2.6))
         .call(g => g.append("text").attr("x", d => d.x + (d.side === "E" ? -5 : 5)).attr("y", d => d.y + 3)
           .attr("text-anchor", d => d.side === "E" ? "end" : "start").text(d => d.label))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onPin(d.id); }))
-      .classed("on", d => d.id === selected);
+      .classed("on", d => d.id === selected).classed("lit", pinLit);
   }
 
   function select(id) {
     selected = id;
-    selectedPart = partOfPin[id] || id;
-    if (svg) draw();
+    selectedDevice = deviceOf[id] || id;
+    pinSelected = pinIds.has(id);
+    schedule();
   }
+  function highlight(name) { lit = name && systemOf[name] ? name : null; schedule(); }
 
-  return { mount, select };
+  return {
+    mount, relayout, select, highlight,
+    get systems() { return model ? model.systems : []; },
+    get highlighted() { return lit; },
+  };
 })();
