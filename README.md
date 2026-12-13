@@ -103,22 +103,22 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
   lists every device pin the circuit reaches, the wire colors, and the in-line/J/B connectors it passes through.
 - **Component view:** every pin with its destination, function and supply class, harness/ground location
   from the legend tables, and **in car**: where the part sits (see Locations below).
-- **Canvas view** (toggle in the toolbar): the whole car on one zoomable canvas, laid out automatically (elkjs,
-  in a Web Worker; ~35 s the first time, then cached in the browser).
+- **Canvas view** (toggle in the toolbar): an overview of the car's systems, one box each (systems drawn on the
+  same pages share a box), joined where wires run between them; click a box to open that system. Laid out
+  automatically (elkjs, in a Web Worker) in well under a second.
   - One box per device (the ECM's A33–A36 are one box) with its external pins only; blocks drawn inside a
     device (the meter's diodes, LEDs, CPU) are modelled, de-duplicated across pages, not drawn as pins.
     Relay and switch pins carry their role (`coil`, `COM`, `NO`, `NC`).
-  - Two layouts: **Subsystem regions** (each system's devices together, shared ones in a Shared region) and
-    **Connection map**. Every wire is routed; wires leaving one pin share a trunk, and a net that reaches
-    several pins of one device branches at a junction dot.
-  - Zoomed out, regions collapse to cards joined by bundles; zoom in or click a card to open them.
-  - Wires are grey until you point at or select something: the whole net then shows its real colours.
+  - Every wire in a view is routed; wires leaving one pin share a trunk, and a net that reaches several pins of
+    one device branches at a junction dot. Wires are grey until you point at something: the whole net then shows
+    its real colours.
   - **Systems** (header): pick a subsystem to see only its devices, the pins drawn on its pages and the wires
     between them; **Networks** opens a bus the same way. In page view it goes to the system's first page.
   - Clicking a pin or device opens a **focused view** of just the devices and wires behind it: **Signal**
     (its nets, followed once through switches and relays), **Power** (the feed from the battery through fuses
-    and relays) or **Bus** (CAN, LIN…). Devices show only the pins involved. **← Whole car** or Esc goes back.
-  - With a power state set (header) live pins are red, grounded ones blue, live wires tinted, and devices
+    and relays) or **Bus** (CAN, LIN…); a choice with nothing to show is greyed out. Devices show only the pins
+    involved. **← Whole car** or Esc goes back to the overview.
+  - With a power state set live pins are red, grounded ones blue, live wires tinted, and devices
     with no feed dimmed.
   - **show on page** in the inspector opens the source drawing at that pin, marked.
 - **Vehicle options** (header): pick A/T or M/T, with or without Smart Entry, Automatic or Manual A/C, and
@@ -128,7 +128,7 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
   apply to your car are left out of the canvas's system list.
 - **Parts** (header): devices (the ECM, not A33–A36), fuses, relays and grounds. A device opens to every
   connector, each with its face and a pin table (pin, function, wire colour at the pin, where it goes).
-- **Power state** (header) and **Inputs** (driver inputs, overrides, what's live), a virtual power-up: pick
+- **Power** (header icon: state, driver inputs, overrides, what's live), a virtual power-up: pick
   OFF / ACC / ON / START and battery power is propagated through
   fusible links, fuses, relay contacts and switch positions. Relays follow the power state or your override, and
   otherwise energise when their coil sees power and ground (repeated until nothing changes). It lists
@@ -164,8 +164,9 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
     **ECU outputs → relays** lists the ECU pins that switch a relay coil (STA, STAR, SSHUT, FAN1/2, IG1D, IG2D,
     ACCD, HRLY…); any device pin can also be driven high or low by hand from its inspector.
   - **Driver inputs** and **body ECU rules**: see below.
-- The header holds search (results drop down; Enter opens the first), **Systems**, **Parts**, the power state,
-  **Inputs**, **Questions** and **Vehicle options**; the inspector on the right folds away (**Inspector ⟩**).
+- The header holds search (results drop down; Enter opens the first), **Systems**, **Parts**, and three icons:
+  power (state buttons, driver inputs, what's live; the state shows beside it), questions (count badge) and
+  vehicle options (count badge). The inspector on the right folds away (**Inspector ⟩**).
   Use `←`/`→` to change page and `/` to search.
 - Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`; the canvas keeps its view in the address bar
   (`?view=canvas&focus=A33-1&fview=power&state=ON`), so links share a view and Back steps back through it.
@@ -289,7 +290,7 @@ The simulation can play out over time. Give it a timeline (what changed when) an
 follow it: turn signals and hazards blink (0.8 s, half on), lock / unlock / trunk requests pulse their relay
 (0.3 s), the rear defogger switches itself off after 15 minutes, and the courtesy lights stay on 15 s after a
 door shuts. These timings are assumed (usual values, in `wired/logic.py`). In the viewer the clock runs by
-itself: every change of power state or driver input is recorded as it happens (the Inputs menu shows the clock,
+itself: every change of power state or driver input is recorded as it happens (the power menu shows the clock,
 with **restart**). Without a timeline (`wired validate`, a plain `Sim`), a timed rule acts while its condition
 holds, so a blinking lamp shows lit.
 

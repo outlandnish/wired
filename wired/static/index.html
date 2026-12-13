@@ -31,7 +31,13 @@
   #hright select, .menu > button { font: inherit; height: 28px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
     border-radius: 6px; padding: 0 8px; cursor: pointer; max-width: 200px; }
   .menu > button.active { border-color: var(--accent); color: var(--accent); }
-  #pstate button { font: inherit; font-size: 12px; height: 26px; padding: 0 8px; border: 0; background: var(--bg); color: var(--ink); cursor: pointer; }
+  #pstate button { font: inherit; font-size: 12px; height: 26px; padding: 0 9px; border: 0; background: var(--bg); color: var(--ink); cursor: pointer; }
+  .menu > button.icon { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 32px; justify-content: center; padding: 0 7px; }
+  .icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .icon .badge:empty, #pwrTag:empty { display: none; }
+  .icon .badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
+    background: var(--accent); color: #fff; font-size: 10px; line-height: 16px; }
+  #pwrTag { font-size: 11px; font-weight: 600; }
   main { display: grid; grid-template-columns: 1fr 380px; height: calc(100% - 48px); }
   main.noinsp { grid-template-columns: 1fr 0; }
   main.noinsp #right { display: none; }
@@ -42,6 +48,7 @@
     padding: 12px 14px 6px; }
   .pt td { padding: 3px 6px; }
   .pt td.fn { font: 11px var(--mono); color: var(--accent); }
+  .pt td.fn .sub { font: 11px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   .conn-h { display: flex; align-items: baseline; gap: 8px; padding: 10px 14px 2px; }
   .item { padding: 6px 14px; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
   .item:hover { background: var(--accent-soft); }
@@ -63,7 +70,12 @@
   #toolbar button { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
     border-radius: 5px; padding: 3px 9px; cursor: pointer; }
   #toolbar button:hover { border-color: var(--accent); }
-  #ptitle { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #ptitle { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
+  #toolbar > * { flex-shrink: 0; white-space: nowrap; }
+  #toolbar > #ptitle, #toolbar > #cvFocus { flex-shrink: 1; min-width: 0; }
+  #cvFocus { display: inline-flex; align-items: center; gap: 8px; overflow: hidden; }
+  #cvFocus[hidden] { display: none; }
+  #cvTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   #scroll { flex: 1; overflow: auto; }
   #page { position: relative; margin: 16px auto; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.12); }
   #page img, #page svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -81,25 +93,23 @@
   .seg { display: inline-flex; flex-shrink: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .seg button { border: 0 !important; border-radius: 0 !important; }
   .seg button.on { background: var(--accent) !important; color: #fff !important; }
+  .seg button:disabled { color: var(--muted) !important; opacity: .45; cursor: default; }
   #toolbar select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
     border-radius: 5px; padding: 2px 4px; }
   #canvas { flex: 1; position: relative; overflow: hidden; display: none; }
   #canvas.on { display: block; }
   .cv { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
-  .cv .clusters rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
-  .cvlabels div { position: absolute; left: 0; top: 0; margin: 4px 8px; padding: 1px 5px; border-radius: 4px; font-weight: 600;
-    color: var(--muted); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
-  .cvlabels div b { font-weight: 600; }
-  .cvlabels div small { display: none; }
-  .cvlabels div.summary { margin: 0 0 3px; padding: 0 2px; background: none; color: var(--ink); font-size: 12px; }
-  .cvlabels div.summary small { display: inline; margin-left: 5px; color: var(--muted); font-weight: 400; }
-  .cv .clusters rect.summary { fill: var(--bg); stroke: var(--muted); cursor: zoom-in; }
-  .cv .bundles line { stroke: var(--wire-idle); stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .cv .links line { stroke: var(--wire-idle); stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .cv .links line.on { stroke: var(--accent); }
+  .cv .system rect { fill: var(--panel); stroke: var(--muted); stroke-width: 1.2px; vector-effect: non-scaling-stroke; cursor: pointer; }
+  .cv .system:hover rect { stroke: var(--accent); stroke-width: 2px; }
+  .cv .system.near rect { stroke: var(--accent); }
+  .cv .system.powered rect { stroke: #e03131; stroke-width: 1.8px; }
+  .cv .system text { text-anchor: middle; pointer-events: none; }
+  .cv .system .name { font: 600 21px -apple-system, BlinkMacSystemFont, sans-serif; fill: var(--ink); }
+  .cv .system .count { font-size: 15px; fill: var(--muted); }
   .cv .wires path { fill: none; stroke: var(--wire-idle); stroke-width: 1px; vector-effect: non-scaling-stroke; }
   .cv .wires path.on { stroke-width: 1.8px; }
-  .cv.skeleton .device rect { stroke-dasharray: 3 3; animation: cvpulse 1.4s ease-in-out infinite; }
-  .cv.skeleton .wires path { stroke-opacity: .5; }
-  @keyframes cvpulse { 50% { fill-opacity: .4; } }
   .cv .wires path.sel { stroke-width: 2.6px; }
   .cv .junctions circle { fill: var(--wire-idle); }
   .cv .wires path.live:not(.on) { stroke: var(--live-idle); }
@@ -118,18 +128,8 @@
   .cv .pin text { font: 7px var(--mono); fill: var(--ink); pointer-events: none; }
   .cv .pin.on circle { fill: var(--accent); r: 4px; }
   .item[data-lit] .sub, .item[data-bus] .sub { flex-shrink: 0; margin-left: auto; }
-  h2 .onpage { font: 12px -apple-system, BlinkMacSystemFont, sans-serif; margin-left: 8px; }
+  h2 .onpage { font: 12px -apple-system, BlinkMacSystemFont, sans-serif; }
   #cvTitle { color: var(--muted); }
-  .cvprogress { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); padding: 10px 16px; z-index: 3;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.12); font-size: 12px; }
-  .cvprogress div { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
-  .cvprogress .todo { color: var(--muted); }
-  .cvprogress .mark { width: 12px; height: 12px; flex: none; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
-  .cvprogress .done .mark { border: 0; background: var(--accent); }
-  .cvprogress .done .mark::after { content: "✓"; display: block; color: #fff; font-size: 9px; line-height: 12px; text-align: center; }
-  .cvprogress .now .mark { border-color: var(--line); border-top-color: var(--accent); animation: cvspin .8s linear infinite; }
-  .cvprogress small { color: var(--muted); }
-  @keyframes cvspin { to { transform: rotate(360deg); } }
   .cvstatus { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: var(--muted); pointer-events: none; }
   .sw-out { fill: none; stroke: var(--ink); stroke-opacity: .55; stroke-width: 5.2; }
   .sw-in { fill: none; stroke-width: 3.2; }
@@ -167,7 +167,15 @@
   svg .locmark { fill: rgba(224,49,49,.25); stroke: #e03131; stroke-width: 2; }
   svg .locmark2 { fill: none; stroke: #e03131; stroke-width: 1; stroke-dasharray: 3 2; }
   svg .selring { fill: rgba(28,126,214,.18); stroke: var(--sel); stroke-width: 1.8; }
-  #insp { padding: 0 0 20px; }
+  #insp { padding: 0 0 20px; overflow-wrap: anywhere; }
+  #insp .kv > div { min-width: 0; }
+  #insp table { table-layout: fixed; }
+  #insp .sub { white-space: normal; }
+  #insp .pt td:nth-child(1) { width: 34px; }
+  #insp .pt td:nth-child(3) { width: 64px; }
+  #insp .pt td:nth-child(4) { width: 38%; }
+  .card h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+  h2 .onpage { white-space: nowrap; }
   .card { padding: 4px 14px 10px; }
   .card h2 { margin: 6px 0 2px; font-size: 18px; font-family: var(--mono); }
   .card .name { font-size: 14px; }
@@ -202,10 +210,9 @@
   <div id="hright">
     <select id="sysSel" title="Highlight a subsystem (canvas) or go to its pages"></select>
     <select id="partSel" title="Go to a device, fuse, relay or ground"></select>
-    <span class="seg" id="pstate" title="Power state: runs the simulation"></span>
-    <div class="menu"><button id="inBtn">Inputs</button><div class="pop" id="inPop"></div></div>
-    <div class="menu"><button id="qnBtn">Questions</button><div class="pop" id="qnPop"></div></div>
-    <div class="menu" id="opts"><button id="optsBtn">Vehicle options</button><div class="pop" id="optsPanel"></div></div>
+    <div class="menu"><button id="pwrBtn" class="icon" title="Power state and driver inputs (the simulation)"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="pwrTag"></span></button><div class="pop" id="pwrPop"></div></div>
+    <div class="menu"><button id="qnBtn" class="icon" title="Questions: where the manual disagrees with itself"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg><span class="badge"></span></button><div class="pop" id="qnPop"></div></div>
+    <div class="menu" id="opts"><button id="optsBtn" class="icon" title="Vehicle options"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span class="badge"></span></button><div class="pop" id="optsPanel"></div></div>
   </div>
 </header>
 <main>
@@ -214,7 +221,6 @@
       <button id="prev">‹</button><button id="next">›</button>
       <span class="code" id="pno"></span>
       <span class="seg"><button id="mPage" class="on">Page</button><button id="mCanvas">Canvas</button></span>
-      <select id="cvMode" title="Canvas layout"><option value="regions">Subsystem regions</option><option value="map">Connection map</option></select>
       <span id="cvFocus" hidden><button id="cvBack" title="Back to the whole car (Esc)">← Whole car</button>
         <span class="seg"><button data-view="signal">Signal</button><button data-view="power">Power</button><button data-view="bus">Bus</button></span>
         <span id="cvTitle"></span></span>
@@ -470,22 +476,20 @@ function renderOpts() {
     const f = sl.dataset.f;
     if (sl.value === "any") delete OPT[f]; else OPT[f] = sl.value === "yes";
     try { localStorage.setItem("wired-opts", JSON.stringify(OPT)); } catch (e) {}
-    $("#optsBtn").classList.toggle("active", Object.keys(OPT).length > 0);
-    $("#optsBtn").textContent = Object.keys(OPT).length ? `Vehicle options (${Object.keys(OPT).length})` : "Vehicle options";
+    updateOptsBtn();
     refreshAll();
   });
 }
 function updateOptsBtn() {
   const n = Object.keys(OPT).length;
   $("#optsBtn").classList.toggle("active", n > 0);
-  $("#optsBtn").textContent = n ? `Vehicle options (${n})` : "Vehicle options";
+  $("#optsBtn .badge").textContent = n || "";
   if ($("#optsPanel").classList.contains("on")) renderOpts();
 }
 function refreshAll() {
   runSim();
   if ($("#powerLive")) setTimeout(renderPowerLive, 0);
-  $("#inBtn").classList.toggle("active", Object.keys(INPUTS).length > 0);
-  if (mode === "canvas") Canvas.power(SIMRES);
+  if (mode === "canvas" && Canvas.ready) { Canvas.power(SIMRES); Canvas.options(OPT); }
   const keep = sel;
   SILENT = true;
   try {
@@ -710,7 +714,7 @@ function alertLine(t) {
 }
 function renderQuestions() {
   const qs = G.conflicts || [], done = Object.entries(G.decided_pins || {});
-  $("#qnBtn").textContent = qs.length ? `Questions (${qs.length})` : "Questions";
+  $("#qnBtn .badge").textContent = qs.length || "";
   $("#qnBtn").classList.toggle("active", qs.length > 0);
   const pop = $("#qnPop");
   if (!pop.classList.contains("on")) return;
@@ -929,7 +933,7 @@ function setMode(m) {
   $("#scroll").style.display = m === "page" ? "" : "none";
   $("#canvas").classList.toggle("on", m === "canvas");
   for (const id of ["#prev", "#next", "#pno", "#ptitle"]) $(id).style.display = m === "page" ? "" : "none";
-  for (const id of ["#cvMode", "#cvFocus"]) $(id).style.display = m === "canvas" ? "" : "none";
+  for (const id of ["#cvFocus"]) $(id).style.display = m === "canvas" ? "" : "none";
   $("#pageTools").style.display = m === "page" ? "" : "none";
   if (m === "canvas") showCanvas();
   else drawOverlay();
@@ -975,7 +979,9 @@ $("#partSel").onchange = e => {
   e.target.value = "";
 };
 /* header menus: a button and its pop-down; one open at a time, closed by a click elsewhere or Esc */
-const MENUS = { inBtn: ["inPop", renderInputs], qnBtn: ["qnPop", renderQuestions], optsBtn: ["optsPanel", renderOpts] };
+const MENUS = { pwrBtn: ["pwrPop", renderPower], qnBtn: ["qnPop", renderQuestions], optsBtn: ["optsPanel", renderOpts] };
+// a click inside a pop-down (which may redraw it) stays there
+document.querySelectorAll(".pop").forEach(x => x.addEventListener("click", e => e.stopPropagation()));
 for (const [btn, [pop, draw]] of Object.entries(MENUS)) $("#" + btn).onclick = e => {
   e.stopPropagation();
   const open = !$("#" + pop).classList.contains("on");
@@ -1011,7 +1017,7 @@ async function applyView(q) {
   restoring = true;
   try {
     const st = q.get("state") === "RUN" ? "ON" : q.get("state") || null;
-    if (st !== STATE) { STATE = st; SIM = !!st; refreshAll(); renderStateSeg(); renderInputs(); }
+    if (st !== STATE) { STATE = st; SIM = !!st; refreshAll(); renderPower(); }
     const seed = q.get("focus") || q.get("lit");               // lit=<system>: older links, now the system view
     if (!seed) { Canvas.unfocus(); return; }
     await Canvas.focus(seed, q.get("fview") || "signal");
@@ -1025,32 +1031,28 @@ async function applyView(q) {
 window.addEventListener("popstate", ev => { if (mode === "canvas" && (!ev.state || ev.state.canvas)) applyView(new URLSearchParams(location.search)); });
 
 let canvasMounted = false;
-const cvModeSaved = () => { try { return localStorage.getItem("wired-canvas-mode") || "regions"; } catch (e) { return "regions"; } };
 function showCanvas() {
   if (canvasMounted) return;
   canvasMounted = true;
   const asked = new URLSearchParams(location.search);       // a deep link: applied once the canvas is up
   restoring = true;
-  $("#cvMode").value = cvModeSaved();
   Canvas.mount($("#canvas"), G, {
     colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
     onDevice: d => !d ? Canvas.select(null) : d.connectors.length === 1 && !d.inside.length ? selectComp(d.connectors[0]) : selectDevice(d.name),
     onPin: selectPin,
     onFocus: f => {
       $("#cvFocus").hidden = !f;
-      $("#cvMode").disabled = !!f;
       pushView();
       syncSystems();
       if (!f) return;
       $("#cvTitle").textContent = f.title;
-      $("#cvFocus .seg").hidden = f.isGroup;           // a system or bus has no signal / power of its own
       $("#cvFocus").querySelectorAll("[data-view]").forEach(b => {
         b.classList.toggle("on", b.dataset.view === f.view);
-        b.disabled = b.dataset.view === "bus" ? !f.buses.length : f.isGroup;
+        // shown, but off where there's nothing to show: a system or bus has no signal or feed of its own
+        b.disabled = (f.isGroup && b.dataset.view !== f.view) || (b.dataset.view === "bus" && !f.buses.length) || (b.dataset.view === "power" && !f.feeds);
       });
     },
-  }, $("#cvMode").value).then(() => {
-    if (sel) Canvas.select(sel.id);
+  }, OPT).then(() => {
     Canvas.power(SIMRES);
     fillSystems();
     restoring = false;
@@ -1064,10 +1066,6 @@ $("#cvFocus").querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
   const f = Canvas.focused;
   if (f) Canvas.focus(f.seed, b.dataset.view);
 });
-$("#cvMode").onchange = e => {
-  try { localStorage.setItem("wired-canvas-mode", e.target.value); } catch (err) {}
-  Canvas.relayout(e.target.value);
-};
 $("#mPage").onclick = () => setMode("page");
 $("#mCanvas").onclick = () => setMode("canvas");
 
@@ -1089,27 +1087,27 @@ function inputsHTML() {
         </select></div>`;
     }).join("");
 }
-/* power state: the header's buttons */
+/* the power menu: state buttons, then driver inputs (drawn once, so an open dropdown survives the simulation's
+   refreshes; a blinking flasher re-runs it several times a second), then what's live, redrawn in place */
 const STATES = [["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"]];
-function renderStateSeg() {
-  $("#pstate").innerHTML = STATES.map(([v, l]) => `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("");
-  $("#pstate").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => setState(b.dataset.pstate || null));
-}
 function setState(v) {
   SIM = !!v; STATE = v;
   try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
-  refreshAll(); renderStateSeg(); renderInputs(); pushView(true);
+  refreshAll(); renderPower(); pushView(true);
 }
-/* the Inputs menu: driver inputs (drawn once, so an open dropdown survives the simulation's refreshes; a blinking
-   flasher re-runs it several times a second), then what's live, redrawn in place */
-function renderInputs() {
-  const pop = $("#inPop");
+function renderPower() {
+  $("#pwrTag").textContent = STATE || "";
+  $("#pwrBtn").classList.toggle("active", !!STATE);
+  const pop = $("#pwrPop");
   if (!pop.classList.contains("on")) return;
-  pop.innerHTML = (inputsHTML() || `<div class="card sub">This manual has no driver inputs.</div>`) +
+  pop.innerHTML = `<div class="h">Power state</div><div class="card"><span class="seg" id="pstate">${STATES.map(([v, l]) =>
+      `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</span></div>` +
+    (inputsHTML() || "") +
     `<div class="card sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.<div id="clock"></div></div>
     <div id="powerLive"></div>`;
+  pop.querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => setState(b.dataset.pstate || null));
   pop.querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => setInput(sl.dataset.in, sl.value));
-  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); renderInputs(); };
+  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); renderPower(); };
   renderPowerLive();
 }
 function renderPowerLive() {
@@ -1177,10 +1175,10 @@ function pinRow(pid) {
   const n = G.nodes[pid] || {}, r = net(pid);
   const ends = r.ends.filter(e => (G.nodes[e] || {}).kind !== "shield");
   const lab = e => { const en = G.nodes[e] || {}; return en.kind === "ref" ? "→ " + en.dest.join("/") : e; };
-  const dest = ends.slice(0, 2).map(e => `<span class="link" data-pin="${esc(e)}">${esc(lab(e))}</span> <span class="sub">${esc(compName(e).slice(0, 22))}</span>`).join("<br>")
+  const dest = ends.slice(0, 2).map(e => `<span class="link" data-pin="${esc(e)}">${esc(lab(e))}</span> <span class="sub">${esc(compName(e))}</span>`).join("<br>")
     + (ends.length > 2 ? `<br><span class="sub">+${ends.length - 2}</span>` : "");
   const st = !SIMRES ? "" : SIMRES.live.has(pid) ? '<span class="lv" title="live">●</span>' : SIMRES.gnd.has(pid) ? '<span class="gd" title="ground">⏚</span>' : "";
-  return `<tr class="click" data-pin="${esc(pid)}"><td class="code">${st} ${esc(pid.slice(pid.lastIndexOf("-") + 1))}</td><td class="fn" title="${esc(n.sm ? (n.sm.desc || "") : termHint(n.func || ""))}">${esc(n.func || "")} ${supplyTag(pid)}${n.sm && n.sm.desc ? `<div class="sub">${esc(n.sm.desc.slice(0, 34))}</div>` : ""}</td>
+  return `<tr class="click" data-pin="${esc(pid)}"><td class="code">${st} ${esc(pid.slice(pid.lastIndexOf("-") + 1))}</td><td class="fn" title="${esc(n.sm ? (n.sm.desc || "") : termHint(n.func || ""))}">${esc(n.func || "")} ${supplyTag(pid)}${n.sm && n.sm.desc ? `<div class="sub">${esc(n.sm.desc)}</div>` : ""}</td>
     <td>${pinColors(pid).map(chip).join(" ")}</td><td>${dest || '<span class="sub">—</span>'}</td></tr>`;
 }
 /* colours of the wires attached at this pin (not the whole circuit) */
@@ -1285,8 +1283,7 @@ Backend.init().then(g => {
   const pins = Object.values(G.nodes).filter(n => n.kind === "pin").length;
   $("#brand").title = `${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
   if (STATE) { SIM = true; runSim(); }
-  fillSystems(); fillParts(); renderStateSeg(); renderQuestions();
-  if (Object.keys(OPT).length) { $("#optsBtn").classList.add("active"); $("#optsBtn").textContent = `Vehicle options (${Object.keys(OPT).length})`; }
+  fillSystems(); fillParts(); renderPower(); renderQuestions(); updateOptsBtn();
   const want = new URLSearchParams(location.search);
   if (want.get("view") === "canvas") setMode("canvas");
   if (want.get("comp")) selectComp(want.get("comp"));

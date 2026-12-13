@@ -264,3 +264,20 @@ def test_brz_system_view(brz):
     shown = [p["id"] for d in f["input"]["devices"] for p in d["pins"]]
     assert all("Horn" in pins[p]["systems"] for p in shown)          # only pins drawn on the horn's pages
     assert f["input"]["nets"] and all(len(n) > 1 and set(n) <= set(shown) for n in f["input"]["nets"])
+
+
+def test_brz_overview(brz):
+    import json
+    from wired.sim import _Engine
+    g, m = brz
+    e = _Engine.of(g)
+    with e._lock:
+        o = json.loads(e.ctx.eval("JSON.stringify(WiredSim.systemsOverview(WiredSim.canvasModel(M.G), M.G, {}))"))
+    in_box = [s for b in o["boxes"] for s in b["systems"]]
+    assert sorted(in_box) == sorted(s["name"] for s in m["systems"])            # every system in one box
+    engine = next(b for b in o["boxes"] if "Engine Control" in b["systems"])
+    assert {"Cruise Control", "Shift Lock"} <= set(engine["systems"])          # drawn on the same pages: one box
+    ids = {b["id"] for b in o["boxes"]}
+    assert all(l["a"] in ids and l["b"] in ids and l["n"] > 0 for l in o["links"])
+    power = next(b["id"] for b in o["boxes"] if b["systems"] == ["Power Source"])
+    assert any(power in (l["a"], l["b"]) for l in o["links"])

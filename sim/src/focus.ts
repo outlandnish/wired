@@ -6,9 +6,13 @@ import { CanvasModel } from "./canvas";
 import { LayoutInput, layoutDevice } from "./canvas";
 import { Car } from "./query";
 import { Dict, uniq } from "./util";
+import { sectionApplies } from "./sim";
 
 export type FocusView = "signal" | "power" | "bus" | "system";
-export interface Focus { input: LayoutInput; title: string; view: FocusView; buses: string[] }
+export interface Focus {
+  input: LayoutInput; title: string; view: FocusView; buses: string[];
+  feeds: boolean;                    // the seed has a feed from the battery (a power view has something to show)
+}
 
 export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusView, hops = 1): Focus {
   const devOf: Dict<string> = {}, netsOf: Dict<number[]> = {}, byId: Dict<any> = {};
@@ -77,6 +81,38 @@ export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusVi
   const devices = uniq([...pins].map(p => devOf[p]).filter(Boolean));
   return {
     input: { devices: devices.map(d => layoutDevice(byId[d], pins)), nets: [...used].sort((a, b) => a - b).map(i => nets[i].filter(p => pins.has(p))).filter(n => n.length > 1) },
-    title: title.trim(), view, buses,
+    title: title.trim(), view, buses, feeds: seedPins.some(p => !!car.supply()[p]),
   };
+}
+
+/* The overview: one box per system (systems drawn on exactly the same pages share a box), joined where wires run
+   between them. Ground nets and nets with more than OVERVIEW_ENDS ends (power feeds, buses) join almost everything,
+   so they're left out. Systems the car's options rule out aren't shown. */
+const OVERVIEW_ENDS = 4;
+export interface OverviewBox { id: string; systems: string[]; devices: string[] }
+export interface Overview { boxes: OverviewBox[]; links: { a: string; b: string; n: number }[] }
+
+export function systemsOverview(m: CanvasModel, G: any, options: Dict<boolean>): Overview {
+  const byPages: Dict<any[]> = {};
+  for (const s of m.systems) if (sectionApplies(G, s.name, options)) (byPages[s.pages.join(",")] = byPages[s.pages.join(",")] || []).push(s);
+  const boxes: OverviewBox[] = Object.values(byPages).map(ss => ({
+    id: ss.map(s => s.name).join(" / "), systems: ss.map(s => s.name), devices: uniq(ss.flatMap(s => s.devices)),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const boxOf: Dict<string> = {};
+  boxes.forEach(b => b.systems.forEach(s => { boxOf[s] = b.id; }));
+  const on: Dict<Set<string>> = {};
+  for (const d of m.devices) for (const x of d.pins) on[x.id] = new Set(x.systems.map(s => boxOf[s]).filter(Boolean));
+  const count: Dict<number> = {};
+  for (const n of m.nets) {
+    if (n.ends.length < 2 || n.ends.length > OVERVIEW_ENDS || n.ends.some(e => (G.nodes[e] || {}).kind === "ground")) continue;
+    const pairs = new Set<string>();
+    // a wire from a pin drawn in one system to a pin drawn in another
+    for (const p of n.ends) for (const q of n.ends) {
+      if (p >= q) continue;
+      const A = on[p] || new Set(), B = on[q] || new Set();
+      for (const a of A) if (!B.has(a)) for (const b of B) if (!A.has(b)) pairs.add([a, b].sort().join("\u0000"));
+    }
+    pairs.forEach(k => { count[k] = (count[k] || 0) + 1; });
+  }
+  return { boxes, links: Object.entries(count).map(([k, n]) => { const [a, b] = k.split("\u0000"); return { a, b, n }; }) };
 }

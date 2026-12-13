@@ -62,8 +62,9 @@ secondary "source" view.
 
 M0–M7 done, with these changes from the plan as written:
 - Devices, not connectors; external pins only, internal blocks modelled in `inside` and de-duplicated across pages.
-- Regions layout routed by ELK end to end (~35 s first time, cached), with a skeleton while it runs; regions
-  collapse to summary cards when zoomed out.
+- The whole-car canvas is an overview of systems (boxes joined where wires run between them, laid out in
+  well under a second). Device-level drawing happens only in focused views (system, signal, power, bus), so
+  there's no whole-car device layout or layout cache.
 - Selection: clicking opens a focused view (signal, power, bus) of just the devices and wires involved; idle
   wires are grey, hover colours a net.
 - M4's "power flow for the focused system" is the focused Power view.

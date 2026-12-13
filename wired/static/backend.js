@@ -47,7 +47,6 @@ const Backend = (() => {
     return "worker.js" + (q.toString() ? "?" + q : "");
   }, m => m.type === "log" ? log(m.text) : m.type === "progress" && showProgress(m));
   const layoutCall = rpc(() => "layout.worker.js");
-  const focusCall = rpc(() => "layout.worker.js");     // its own worker: a focused view never waits behind the whole car
 
   // ---- the start screen (browser mode)
   const PROGRESS_HTML = `<div id="stProg" style="margin:8px 0">
@@ -168,9 +167,8 @@ const Backend = (() => {
         return await buildFrom(current.name, current.pdf, current.service ? new TextEncoder().encode(current.service).buffer : null);
       } finally { d.remove(); logEl = progEl = null; }
     },
-    /* canvas positions for WiredSim.layoutInput(model), mode "map", "regions" or "skeleton": {layout, cached, ms};
-       peek: from the cache only ({layout: null} if not there) */
-    layout(input, mode, peek = false) { return (mode === "focus" ? focusCall : layoutCall)({ type: "layout", input, mode, peek }); },
+    /* canvas positions (layout.worker.js), mode "focus" or "overview": {layout, ms} */
+    layout(input, mode) { return layoutCall({ type: "layout", input, mode }); },
     async openAnother() { await idbPut("manual", null); location.reload(); },
   };
 })();

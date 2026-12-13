@@ -4,5 +4,5 @@ export { Car, car } from "./query";
 export type { Scenario } from "./query";
 export { canvasModel, canvasModelJSON, layoutInput, layoutDevice, pinLabel } from "./canvas";
 export type { CanvasModel, CanvasSystem, CanvasDevice, CanvasPin, CanvasLink, CanvasNet, CanvasBlock, LayoutInput } from "./canvas";
-export { focusInput } from "./focus";
-export type { Focus, FocusView } from "./focus";
+export { focusInput, systemsOverview } from "./focus";
+export type { Focus, FocusView, Overview, OverviewBox } from "./focus";

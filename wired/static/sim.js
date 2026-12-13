@@ -39,6 +39,7 @@ var WiredSim = (() => {
     simulate: () => simulate,
     simulateJSON: () => simulateJSON,
     switchClosed: () => switchClosed,
+    systemsOverview: () => systemsOverview,
     timedGates: () => timedGates
   });
 
@@ -1309,8 +1310,44 @@ var WiredSim = (() => {
       input: { devices: devices.map((d) => layoutDevice(byId[d], pins)), nets: [...used].sort((a, b) => a - b).map((i) => nets[i].filter((p) => pins.has(p))).filter((n) => n.length > 1) },
       title: title.trim(),
       view,
-      buses
+      buses,
+      feeds: seedPins.some((p) => !!car2.supply()[p])
     };
+  }
+  var OVERVIEW_ENDS = 4;
+  function systemsOverview(m, G, options) {
+    const byPages = {};
+    for (const s of m.systems) if (sectionApplies(G, s.name, options)) (byPages[s.pages.join(",")] = byPages[s.pages.join(",")] || []).push(s);
+    const boxes = Object.values(byPages).map((ss) => ({
+      id: ss.map((s) => s.name).join(" / "),
+      systems: ss.map((s) => s.name),
+      devices: uniq(ss.flatMap((s) => s.devices))
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    const boxOf = {};
+    boxes.forEach((b) => b.systems.forEach((s) => {
+      boxOf[s] = b.id;
+    }));
+    const on = {};
+    for (const d of m.devices) for (const x of d.pins) on[x.id] = new Set(x.systems.map((s) => boxOf[s]).filter(Boolean));
+    const count = {};
+    for (const n of m.nets) {
+      if (n.ends.length < 2 || n.ends.length > OVERVIEW_ENDS || n.ends.some((e) => (G.nodes[e] || {}).kind === "ground")) continue;
+      const pairs = /* @__PURE__ */ new Set();
+      for (const p of n.ends) for (const q of n.ends) {
+        if (p >= q) continue;
+        const A = on[p] || /* @__PURE__ */ new Set(), B = on[q] || /* @__PURE__ */ new Set();
+        for (const a of A) if (!B.has(a)) {
+          for (const b of B) if (!A.has(b)) pairs.add([a, b].sort().join("\0"));
+        }
+      }
+      pairs.forEach((k) => {
+        count[k] = (count[k] || 0) + 1;
+      });
+    }
+    return { boxes, links: Object.entries(count).map(([k, n]) => {
+      const [a, b] = k.split("\0");
+      return { a, b, n };
+    }) };
   }
   return __toCommonJS(index_exports);
 })();
