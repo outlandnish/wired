@@ -9,12 +9,12 @@
     --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db;
     --accent: #d9480f; --accent-soft: rgba(217, 72, 15, .16); --sel: #1c7ed6;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    --wire-w: #c9c6bf; --wire-b: #111;
+    --wire-w: #c9c6bf; --wire-b: #111; --wire-idle: #dcd9d2;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #9a988f; --line: #33322e;
             --accent: #ff7a3d; --accent-soft: rgba(255, 122, 61, .2); --sel: #4dabf7;
-            --wire-w: #f4f4f4; --wire-b: #8a887f; }
+            --wire-w: #f4f4f4; --wire-b: #8a887f; --wire-idle: #3a3935; }
     #page img { filter: invert(.92) hue-rotate(180deg); }
   }
   * { box-sizing: border-box; }
@@ -87,9 +87,9 @@
   .cv .clusters rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
   .cvlabels div { position: absolute; left: 0; top: 0; margin: 4px 8px; padding: 1px 5px; border-radius: 4px; font-weight: 600;
     color: var(--muted); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
-  .cv .wires path { fill: none; stroke-width: 1.2px; vector-effect: non-scaling-stroke; stroke-opacity: .85; }
-  .cv .wires path.cross { stroke-opacity: .35; }
-  .cv .wires path.sel { stroke: var(--accent) !important; stroke-width: 2.5px; stroke-opacity: 1; }
+  .cv .wires path { fill: none; stroke: var(--wire-idle); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+  .cv .wires path.on { stroke-width: 1.8px; }
+  .cv .wires path.sel { stroke-width: 2.6px; }
   .cv .device rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; cursor: pointer; }
   .cv .device.on rect { stroke: var(--accent); stroke-width: 2.5px; }
   .cv .device text { pointer-events: none; }
@@ -97,8 +97,7 @@
   .cv .device .conn { font: 8px var(--mono); fill: var(--muted); }
   .cv.far .device text { display: none; }
   .cv.focus .device:not(.lit), .cv.focus .pin:not(.lit) { opacity: .18; }
-  .cv.focus .wires path:not(.lit):not(.sel) { stroke-opacity: .06; }
-  .cv.focus .wires path.lit { stroke-opacity: 1; stroke-width: 1.8px; }
+  .cv.focus .wires path:not(.on) { stroke-opacity: .4; }
   .cv.focus .device.lit rect { stroke: var(--ink); stroke-width: 1.6px; }
   .cv .pin circle { fill: var(--muted); cursor: pointer; }
   .cv .pin text { font: 7px var(--mono); fill: var(--ink); pointer-events: none; }

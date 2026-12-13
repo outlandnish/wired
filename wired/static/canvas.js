@@ -5,7 +5,7 @@ const Canvas = (() => {
   const MARGIN = 200, STUB = 18;
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, layout, svg, scene, zoom, badge, labels;
-  let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
+  let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null, hover = null;
   let devices = [], wires = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
   const visible = (b, v) => b.x < v.x1 && b.x + b.w > v.x0 && b.y < v.y1 && b.y + b.h > v.y0;
@@ -76,7 +76,11 @@ const Canvas = (() => {
   const deviceLit = d => !lit || sys().devices.has(d.id);
   const pinLit = x => !lit || x.systems.includes(lit);
   const wireLit = w => !lit || w.link.pages.some(p => sys().pages.has(p));
-  const wireSel = w => [w.a, w.b].some(p => p === selected || (!pinSelected && deviceOf[p] === selectedDevice));
+  // a wire touches a pin, or any pin of a device
+  const touches = (w, id, isPin) => !!id && [w.a, w.b].some(p => isPin ? p === id : deviceOf[p] === id);
+  const wireSel = w => touches(w, pinSelected ? selected : selectedDevice, pinSelected);
+  // idle wires are one quiet grey; selection, hover and a highlighted subsystem show their real colours
+  const coloured = w => wireSel(w) || (hover && touches(w, hover.id, hover.pin)) || (!!lit && wireLit(w));
 
   function draw() {
     if (!layout) return;
@@ -88,17 +92,20 @@ const Canvas = (() => {
     const shown = devices.filter(d => visible(d, v));
 
     const far = k < LOD.wires;
-    scene.select(".wires").selectAll("path").data(wires.filter(w => visible(w, v) && (!far || wireSel(w) || (lit && wireLit(w)))), d => d.id)
-      .join("path").attr("d", d => d.d).style("stroke", d => d.colour)
-      .classed("cross", d => d.id[0] === "c").classed("lit", wireLit)
-      .classed("sel", wireSel);
+    const shownWires = wires.filter(w => visible(w, v) && (!far || coloured(w))).map(w => [w, coloured(w)]);
+    shownWires.sort((a, b) => a[1] - b[1]);                   // coloured on top
+    scene.select(".wires").selectAll("path").data(shownWires, d => d[0].id)
+      .join("path").attr("d", d => d[0].d).style("stroke", d => d[1] ? d[0].colour : null)
+      .classed("cross", d => d[0].id[0] === "c").classed("on", d => d[1]).classed("sel", d => wireSel(d[0]))
+      .order();
 
     scene.select(".devices").selectAll("g").data(shown, d => d.id)
       .join(enter => enter.append("g").attr("class", "device")
         .call(g => g.append("rect").attr("x", d => d.x).attr("y", d => d.y).attr("width", d => d.w).attr("height", d => d.h).attr("rx", 3))
         .call(g => g.append("text").attr("class", "name").attr("x", d => d.x + 6).attr("y", d => d.y + 14).text(d => d.label))
         .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + 25).text(d => fitText(d.connectors.join(" "), d.w - 12, 5.4)))
-        .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); }))
+        .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); })
+        .on("mouseenter", (ev, d) => setHover({ id: d.id, pin: false })).on("mouseleave", () => setHover(null)))
       .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit);
 
     const pins = k >= LOD.pins ? shown.flatMap(d => pinsOf[d.id]) : [];
@@ -107,7 +114,8 @@ const Canvas = (() => {
         .call(g => g.append("circle").attr("cx", d => d.x).attr("cy", d => d.y).attr("r", 2.6))
         .call(g => g.append("text").attr("x", d => d.x + (d.side === "E" ? -5 : 5)).attr("y", d => d.y + 3)
           .attr("text-anchor", d => d.side === "E" ? "end" : "start").text(d => d.label))
-        .on("click", (ev, d) => { ev.stopPropagation(); hooks.onPin(d.id); }))
+        .on("click", (ev, d) => { ev.stopPropagation(); hooks.onPin(d.id); })
+        .on("mouseenter", (ev, d) => setHover({ id: d.id, pin: true })).on("mouseleave", () => setHover({ id: deviceOf[d.id], pin: false })))
       .classed("on", d => d.id === selected).classed("lit", pinLit);
   }
 
@@ -117,6 +125,7 @@ const Canvas = (() => {
     pinSelected = pinIds.has(id);
     schedule();
   }
+  function setHover(h) { hover = h; schedule(); }
   function highlight(name) { lit = name && systemOf[name] ? name : null; schedule(); }
 
   return {
