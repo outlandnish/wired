@@ -878,6 +878,8 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "places": places,
         "buses": buses,
     }
+    from .sim import SECTION_VARIANTS
+    graph["section_variants"] = [[rx, "i", f, v] for rx, f, v in SECTION_VARIANTS]
     from .inputs import resolve as resolve_inputs
     from .logic import resolve as resolve_logic
     graph["inputs"] = resolve_inputs(graph)

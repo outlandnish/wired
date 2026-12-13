@@ -1,0 +1,13 @@
+{
+  "name": "wired-sim",
+  "private": true,
+  "description": "The power simulation, shared by the viewer (wired/static/sim.js) and Python (wired/sim.py, through an embedded V8)",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=iife --global-name=WiredSim --target=es2019 --outfile=../wired/static/sim.js",
+    "check": "tsc --noEmit -p ."
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  }
+}

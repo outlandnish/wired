@@ -135,6 +135,21 @@ coordinates.
 
 `edges.csv` and `components.csv` hold the same data for spreadsheets or loading into networkx, Neo4j or Gephi.
 
+## The simulation
+
+The power simulation has one copy, in TypeScript: `sim/src/sim.ts`, built to `wired/static/sim.js`. The viewer
+loads that file, and Python (`wired/sim.py`, used by `wired validate` and the tests) runs the same file in an
+embedded V8 (the `mini-racer` package), so what you see and what's checked can't drift apart. The built file is
+committed, so neither the viewer nor Python needs Node. After changing the TypeScript:
+
+```
+cd sim && npm install && npm run build     # rebuilds wired/static/sim.js; `npm run check` type-checks
+```
+
+A test fails if `wired/static/sim.js` is out of step with the TypeScript (when Node and `sim/node_modules` are
+there). The build-time parts (which switches the driver inputs set, the body ECU rules, the ECU rules from the
+repair manual) stay in Python and land in `graph.json` as data the simulation reads.
+
 ## Service manual (optional)
 
 `wired servicemanual <repair manual.pdf> [-o file]` reads the ECU terminal tables ("ECM terminal arrangement",
@@ -316,7 +331,7 @@ wired/
   server.py      local HTTP server (renders PDF pages on demand, saves your answers)
   behavior.py    relay / switch / position-table reading
   servicemanual.py  repair manual terminal tables -> <manual>.service.json
-  sim.py         the power simulation (same rules as the viewer's)
+  sim.py         runs the simulation (sim/src/sim.ts, via wired/static/sim.js) from Python
   validate.py    ECU rules from the repair manual; checks against its test values
   inputs.py      driver inputs -> switch settings
   logic.py       body ECU / flasher rules (assumed)
@@ -324,6 +339,7 @@ wired/
   audit.py, coverage.py, diff.py   checks
   debug.py       overlay renderer
   static/        inspector UI (index.html, bundled d3)
+sim/             the power simulation in TypeScript (npm run build -> wired/static/sim.js)
 tests/           regression tests on hand-checked BRZ pages
 manuals/         your PDFs (git-ignored)
 ```
