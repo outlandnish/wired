@@ -308,9 +308,10 @@ export class Car {
       if (n.kind === "pin" && /-K$/.test(cur)) { const a = cur.replace(/-K$/, "-A"); if (this.node(a)) relax(a, d + 1, { part: n.connector, when: "anode to cathode", kind: "diode" }); }
     }
     if (!found) return { pin: id, unit: this.unitOf(id), feed: "no path from the battery (fed by an ECU output, a sensor, or ground only)", supply: this.supply()[id] };
-    const chain: Dict<any>[] = [];
+    const chain: Dict<any>[] = [], path: string[] = [];
     for (let k = found; k && k !== id;) {
       const p = prev.get(k) as any;
+      if ((this.node(k) || {}).kind === "pin") path.push(k);
       if (p.hop) {
         const c = this.comp(p.hop.part) || {};
         chain.push({ part: p.hop.part, name: c.name, ...(c.rating ? { rating: c.rating } : {}), passes: p.hop.when, ...(c.where ? { location: c.where[0].box || c.where[0].area } : {}) });
@@ -321,6 +322,7 @@ export class Car {
     for (const st of ["OFF", "ACC", "ON", "START"]) if (simulate(this.m, this.cfg({ ...s, state: st })).live.has(id)) live.push(st);
     return {
       pin: id, unit: this.unitOf(id), from: "battery", source: found, through: chain.filter(h => !["junction"].includes((this.comp(h.part) || {}).type)),
+      path,                                                // pins from the battery up to the pin, as walked
       live_in: live, supply: this.supply()[id],
       note: "the shortest path from the battery; a pin can have other feeds. live_in is simulated with your switches and driver inputs as given.",
     };

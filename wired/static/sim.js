@@ -737,9 +737,10 @@ var WiredSim = (() => {
         }
       }
       if (!found) return { pin: id, unit: this.unitOf(id), feed: "no path from the battery (fed by an ECU output, a sensor, or ground only)", supply: this.supply()[id] };
-      const chain = [];
+      const chain = [], path = [];
       for (let k = found; k && k !== id; ) {
         const p = prev.get(k);
+        if ((this.node(k) || {}).kind === "pin") path.push(k);
         if (p.hop) {
           const c = this.comp(p.hop.part) || {};
           chain.push({ part: p.hop.part, name: c.name, ...c.rating ? { rating: c.rating } : {}, passes: p.hop.when, ...c.where ? { location: c.where[0].box || c.where[0].area } : {} });
@@ -754,6 +755,8 @@ var WiredSim = (() => {
         from: "battery",
         source: found,
         through: chain.filter((h) => !["junction"].includes((this.comp(h.part) || {}).type)),
+        path,
+        // pins from the battery up to the pin, as walked
         live_in: live,
         supply: this.supply()[id],
         note: "the shortest path from the battery; a pin can have other feeds. live_in is simulated with your switches and driver inputs as given."
@@ -1284,6 +1287,7 @@ var WiredSim = (() => {
           const d = m.devices.find((x) => x.connectors.includes(h.part));
           if (d) chain.add(d.id);
         }
+        for (const q of f.path || []) if (devOf[q]) chain.add(devOf[q]);
       }
       const seedSet = new Set(seedPins), fedSet = new Set(fed);
       nets.forEach((ends, i) => {

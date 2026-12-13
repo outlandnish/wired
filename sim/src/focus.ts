@@ -52,6 +52,7 @@ export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusVi
       const f: any = car.feed(p);
       if (f.source && devOf[f.source]) chain.add(devOf[f.source]);
       for (const h of f.through || []) { const d = m.devices.find(x => x.connectors.includes(h.part)); if (d) chain.add(d.id); }
+      for (const q of f.path || []) if (devOf[q]) chain.add(devOf[q]);      // pins it passes (the fusible link block's A76-1)
     }
     // between chain devices; at the seed, only its fed pins (not the sensor or relay-drive wires to the same devices)
     const seedSet = new Set(seedPins), fedSet = new Set(fed);

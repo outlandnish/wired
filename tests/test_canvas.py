@@ -233,7 +233,7 @@ def test_brz_focused_views(brz):
     names = lambda f: {d["name"] for d in f["input"]["devices"]}
     # power: battery -> MAIN fuse -> EFI(CTRL) fuse -> EFI MAIN1 relay -> the ECM's +B2
     p = focus("A33-1", "power")
-    assert names(p) == {"Battery", "MAIN fuse", "EFI(CTRL) fuse", "EFI MAIN1 relay", "ECM"}
+    assert names(p) == {"Battery", "MAIN fuse", "Fusible Link Block Assembly", "EFI(CTRL) fuse", "EFI MAIN1 relay", "ECM"}
     ecm = next(d for d in p["input"]["devices"] if d["name"] == "ECM")
     assert len(ecm["pins"]) < 10 and ecm["more"] > 90               # only the pins involved
     # bus: CAN's devices and its CANH / CANL pins only
@@ -320,3 +320,27 @@ def test_brz_variant_wires_follow_options(brz):
     for seed, view in [("CAN", "bus"), ("Engine Control", "system")]:
         assert tcm(devices(seed, view, {"Automatic transmission (A/T)": True})), seed
         assert not tcm(devices(seed, view, {"Automatic transmission (A/T)": False})), seed
+
+
+def test_brz_power_view_is_connected(brz):
+    # the feed passes the fusible link block's A76-1 between the MAIN fuse and the fuse busbar: the view keeps it,
+    # so the battery isn't drawn as an island
+    import json
+    from wired.sim import _Engine
+    g, _ = brz
+    e = _Engine.of(g)
+    for seed in ["ECM", "A33-2", "RELAY:HORN-1", "Combination Meter Assembly", "Main Body ECU"]:
+        with e._lock:
+            f = json.loads(e.ctx.eval("JSON.stringify(WiredSim.focusInput(WiredSim.canvasModel(M.G), WiredSim.car(M.G), "
+                                      + json.dumps(seed) + ", 'power', 1, M.G.car || {}).input)"))
+        owner = {x["id"]: d["id"] for d in f["devices"] for x in d["pins"]}
+        group = {d["id"]: d["id"] for d in f["devices"]}
+
+        def find(x):
+            while group[x] != x:
+                x = group[x]
+            return x
+        for n in f["nets"]:
+            for p in n[1:]:
+                group[find(owner[p])] = find(owner[n[0]])
+        assert len({find(d) for d in group}) == 1, seed
