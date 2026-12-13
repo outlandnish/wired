@@ -7,7 +7,10 @@ import { Dict, PASS, num, uniq, splitSystems } from "./util";
 const NOT_PARTS = new Set([...PASS, "meta"]);
 
 export interface CanvasSystem { name: string; pages: number[]; devices: string[] }
-export interface CanvasPin { id: string; pin: string; connector: string; name?: string; dir?: "in" | "out"; systems: string[] }
+export interface CanvasPin {
+  id: string; pin: string; connector: string; name?: string; dir?: "in" | "out"; systems: string[];
+  block?: string;                    // drawn inside the device: "Diode", "Buzzer"
+}
 export interface CanvasDevice {
   id: string; name: string; type: string; connectors: string[]; pins: CanvasPin[]; systems: string[];
   titles: string[];                  // page titles it's drawn under ("ABS / TRAC / VSC"), most pages first
@@ -19,11 +22,15 @@ export interface CanvasLink {
   cond?: [string, boolean][];        // options every drawing of this link needs
   internal?: boolean;                // both ends on one device
 }
-export interface CanvasModel { systems: CanvasSystem[]; devices: CanvasDevice[]; links: CanvasLink[]; nets: CanvasNet[] }
+export interface CanvasModel {
+  systems: CanvasSystem[]; devices: CanvasDevice[]; links: CanvasLink[]; nets: CanvasNet[];
+  aliases: Dict<string>;             // a block's pin as drawn again on another page -> the pin kept
+}
 
 const push = <T>(d: Dict<T[]>, k: string, v: T) => { (d[k] = d[k] || []).push(v); };
 const IO: Dict<"in" | "out"> = { input: "in", output: "out" };
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+const INNER = /^(DIODE|RES|LAMP):|^Unlabelled block| in /;     // blocks drawn inside a device, ids scoped to a page
 
 export function canvasModel(G: Graph & Dict<any>): CanvasModel {
   const N = G.nodes, E = G.edges, C = G.components;
@@ -45,7 +52,8 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
   const byDevice: Dict<any[]> = {};
   for (const c of comps) push(byDevice, deviceOf(c), c);
 
-  const devices: CanvasDevice[] = Object.entries(byDevice).map(([name, cs]) => {
+  const devices: CanvasDevice[] = Object.entries(byDevice).map(([name, all]) => {
+    const cs = [...all.filter(c => !INNER.test(c.id)), ...all.filter(c => INNER.test(c.id))];     // its own connectors first
     const pins: CanvasPin[] = [];
     for (const c of cs) {
       let ids: string[] = (c.pins || []).filter((p: string) => N[p]);
@@ -54,6 +62,7 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
         const n = N[p], r: CanvasPin = { id: p, pin: n.pin || "", connector: c.id, systems: sysOf(uniq((n.at || []).map((a: any) => a[0]))) };
         const label = n.func || (n.sm && n.sm.symbol), dir = IO[((n.sm && n.sm.io) || "").toLowerCase()];
         if (label) r.name = label;
+        if (INNER.test(c.id)) r.block = squash(c.name || c.id).replace(/ in .+$/, "");
         if (dir) r.dir = dir;
         pins.push(r);
       }
@@ -87,20 +96,37 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
   const passPins = (es: number[]) => uniq(es.flatMap(i => [E[i].a, E[i].b]).filter(v => (N[v] || {}).kind === "pin" && PASS.has(N[v].ctype))).sort(num);
 
   const nets: CanvasNet[] = [];
-  const byPair = new Map<string, { a: string; b: string; nets: number[]; drawings: number[][] }>();
   for (const es of Object.values(groups)) {
-    const ni = nets.length, vs = uniq(es.flatMap(i => [E[i].a, E[i].b]));
-    const ends = vs.filter(isEnd).sort(num), dead = vs.filter(isDead);
-    const net: CanvasNet = { ends, via: passPins(es), edges: es, colours: colours(es), pages: pages(es) };
+    const vs = uniq(es.flatMap(i => [E[i].a, E[i].b]));
+    const net: CanvasNet = { ends: vs.filter(isEnd).sort(num), via: passPins(es), edges: es, colours: colours(es), pages: pages(es) };
+    const dead = vs.filter(isDead);
     if (dead.length) net.offpage = uniq(dead.flatMap(d => N[d].dest || [N[d].label || d])).sort();
     nets.push(net);
-    for (let k = 0; k < ends.length; k++) for (const b of ends.slice(k + 1)) {
-      const a = ends[k], route = wiresBetween(E, es, a, b, new Set(ends));
+  }
+
+  const alias = copiesOf(G, devices, nets);
+  const keep = (p: string) => alias[p] || p;
+  for (const d of devices) {
+    const byId: Dict<CanvasPin> = {};
+    for (const x of d.pins) byId[x.id] = x;
+    for (const x of d.pins) if (alias[x.id]) byId[alias[x.id]].systems = uniq([...byId[alias[x.id]].systems, ...x.systems]).sort();
+    d.pins = d.pins.filter(x => !alias[x.id]);
+    d.connectors = d.connectors.filter(c => d.pins.some(x => x.connector === c));
+  }
+  for (const n of nets) n.ends = uniq(n.ends.map(keep)).sort(num);
+
+  const byPair = new Map<string, { a: string; b: string; nets: number[]; drawings: number[][] }>();
+  nets.forEach((net, ni) => {
+    const ends = uniq(net.edges.flatMap(i => [E[i].a, E[i].b])).filter(isEnd).sort(num), endSet = new Set(ends);
+    for (let k = 0; k < ends.length; k++) for (const o of ends.slice(k + 1)) {
+      const [a, b] = [keep(ends[k]), keep(o)].sort(num);
+      if (a === b) continue;
+      const route = wiresBetween(E, net.edges, ends[k], o, endSet);
       if (!route.length) continue;
       const key = a + "\u0000" + b, l = byPair.get(key);
       if (l) { l.nets.push(ni); l.drawings.push(route); } else byPair.set(key, { a, b, nets: [ni], drawings: [route] });
     }
-  }
+  });
 
   const links: CanvasLink[] = [];
   for (const { a, b, nets: ns, drawings } of byPair.values()) {
@@ -112,7 +138,100 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
     if (devOfPin[a] === devOfPin[b]) link.internal = true;
     links.push(link);
   }
-  return { systems, devices, links, nets };
+  return { systems, devices, links, nets, aliases: alias };
+}
+
+
+/* Blocks drawn inside a device (an LED, a resistor, "Buzzer in Combination Meter Assembly") get a new id, or new
+   unnumbered pins (*p84T1), on every page that draws them. Two drawings of a pin are one pin when they share a
+   neighbour (they're on the same electrical node): unnumbered pins of one block pin by pin, numbered blocks
+   (a diode's A and K) whole. A merged pin never holds two pins of one drawing. Returns copy pin -> kept pin. */
+function copiesOf(G: Graph & Dict<any>, devices: CanvasDevice[], nets: CanvasNet[]): Dict<string> {
+  const N = G.nodes, C = G.components;
+  const next: Dict<string[]> = {};
+  for (const n of nets) for (const p of n.ends) for (const q of n.ends) if (p !== q) push(next, p, q);
+
+  const page: Dict<number> = {}, drawing: Dict<string> = {}, role: Dict<string> = {};
+  const byComp: Dict<string[]> = {}, byName: Dict<Dict<string[]>> = {};        // device+name -> drawing -> pins
+  const channels: Dict<string[]> = {};
+  for (const d of devices) for (const x of d.pins) {
+    if (!INNER.test(x.connector)) continue;
+    const c = C[x.connector], name = d.id + "\u0000" + (c.name || c.id);
+    const m = /-\*p(\d+)(\.\d+)?([A-Z])\d+$/.exec(x.id);             // *p179.1T1: page 179, channel 1, top
+    page[x.id] = m ? +m[1] : (c.pages || [0])[0];
+    drawing[x.id] = (c.name || c.id) + "@" + page[x.id];          // two blocks of one name on one page: two parts
+    if (x.pin.startsWith("*")) {
+      push(byComp, x.connector, x.id);
+      if (m) { role[x.id] = m[3]; push(channels, name + "\u0000" + x.connector + "@" + m[1] + (m[2] || ""), x.id); }
+    } else {
+      role[x.id] = x.pin;
+      (byName[name] = byName[name] || {}); push(byName[name], x.connector + "@" + page[x.id], x.id);
+    }
+  }
+  // a two-terminal channel of a block (one I/F line: top to the CPU, bottom to a meter pin) matches as a whole
+  for (const [k, pins] of Object.entries(channels)) {
+    if (pins.length !== 2 || role[pins[0]] === role[pins[1]]) continue;
+    const [name, key] = [k.slice(0, k.lastIndexOf("\u0000")), k.slice(k.lastIndexOf("\u0000") + 1)];
+    (byName[name] = byName[name] || {}); byName[name][key] = pins;
+  }
+
+  const parent: Dict<string> = {}, holds: Dict<Set<string>> = {};
+  const find = (p: string): string => { while (parent[p] && parent[p] !== p) p = parent[p]; return p; };
+  const classOf = (p: string) => { const r = find(p); return holds[r] || (holds[r] = new Set([drawing[p]])); };
+  const shareNeighbour = (p: string, q: string) => {
+    const a = new Set((next[p] || []).map(find));
+    return (next[q] || []).some(o => a.has(find(o)));
+  };
+  // both wired to device pins, but not the same ones: different parts
+  const outside = (p: string) => new Set((next[p] || []).filter(o => !INNER.test((N[o] || {}).connector || "")));
+  const clash = (p: string, q: string) => { const a = outside(p), b = outside(q); return a.size > 0 && b.size > 0 && ![...a].some(o => b.has(o)); };
+  const canJoin = (p: string, q: string) => {
+    const a = classOf(p), b = classOf(q);
+    return find(p) !== find(q) && ![...a].some(x => b.has(x));
+  };
+  const join = (p: string, q: string) => {
+    const a = find(p), b = find(q), sa = classOf(p), sb = classOf(q);
+    const [keep, drop] = page[a] < page[b] || (page[a] === page[b] && num(a, b) < 0) ? [a, b] : [b, a];
+    parent[drop] = keep; parent[keep] = keep;
+    holds[keep] = new Set([...sa, ...sb]);
+  };
+
+  const unnumbered = () => {
+    let changed = false;
+    for (const pins of Object.values(byComp))
+      for (let i = 0; i < pins.length; i++) for (const q of pins.slice(i + 1))
+        if (page[pins[i]] !== page[q] && canJoin(pins[i], q) && !clash(pins[i], q) && shareNeighbour(pins[i], q)) { join(pins[i], q); changed = true; }
+    return changed;
+  };
+  // strict: every pin wired on both pages shares a neighbour; loose: one does (pins wired only inside the block
+  // differ by page until what they touch has merged)
+  const numbered = (strict: boolean) => {
+    let changed = false;
+    for (const drs of Object.values(byName)) {
+      const list = Object.entries(drs);
+      for (let i = 0; i < list.length; i++) for (const [, pb] of list.slice(i + 1)) {
+        const pa = list[i][1];
+        if (page[pa[0]] === page[pb[0]]) continue;
+        const pairs = pa.map(p => [p, pb.find(q => role[q] === role[p])]).filter(([, q]) => q) as [string, string][];
+        const open = pairs.filter(([p, q]) => find(p) !== find(q));
+        if (!open.length || open.some(([p, q]) => !canJoin(p, q) || clash(p, q))) continue;
+        const same = ([p, q]: string[]) => find(p) === find(q) || shareNeighbour(p, q);
+        const touching = pairs.filter(([p, q]) => find(p) === find(q) || ((next[p] || []).length && (next[q] || []).length));
+        const shared = touching.filter(same).length;
+        if (!shared || (strict && shared < touching.length)) continue;
+        open.forEach(([p, q]) => join(p, q));
+        changed = true;
+      }
+    }
+    return changed;
+  };
+  for (let round = 0; round < 10; round++) {
+    const a = unnumbered(), b = numbered(true);
+    if (!a && !b && !numbered(false)) break;
+  }
+  const alias: Dict<string> = {};
+  for (const p of Object.keys(page)) { const r = find(p); if (r !== p) alias[p] = r; }
+  return alias;
 }
 
 /* the wires of one net that can carry a to b: drop the other ends, prune loose stubs (to arrows, shields, nothing),
@@ -153,10 +272,11 @@ export function layoutInput(m: CanvasModel): LayoutInput {
   };
 }
 
-/* "1 +B2", or "A33-1 +B2" on a device with several connectors; unnumbered pins ("*p327T6") by name only */
+/* "1 +B2"; "A33-1 +B2" on a device with several connectors; "Diode A" inside one; unnumbered pins by name only */
 export function pinLabel(x: CanvasPin, withConnector: boolean): string {
-  const num = x.pin.startsWith("*") ? "" : withConnector ? `${x.connector}-${x.pin}` : x.pin;
-  return [num, x.name].filter(Boolean).join(" ");
+  const num = x.pin.startsWith("*") ? "" : x.pin;
+  const where = x.block || (withConnector && num ? `${x.connector}-` : "");
+  return [x.block ? [where, num].filter(Boolean).join(" ") : where + num, x.name].filter(Boolean).join(" ");
 }
 
 export function canvasModelJSON(G: Graph): string {

@@ -48,7 +48,9 @@ const Canvas = (() => {
     badge.text(r.cached ? "layout from cache" : `layout ${r.ms} ms`);
     devices = model.devices.map(d => ({ ...d, ...layout.devices[d.id], label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) }));
     for (const d of devices) {
-      pinsOf[d.id] = d.pins.map(x => ({ ...x, ...layout.ports[x.id], label: WiredSim.pinLabel(x, d.connectors.length > 1) }));
+      const own = d.connectors.filter(c => d.pins.some(x => x.connector === c && !x.block));
+      d.own = own.join(" ");
+      pinsOf[d.id] = d.pins.map(x => ({ ...x, ...layout.ports[x.id], label: fitText(WiredSim.pinLabel(x, own.length > 1), d.w / 2 - 10, 4.3) }));
       for (const id of [...d.connectors, ...d.pins.map(x => x.id)]) deviceOf[id] = d.id;
     }
     const wire = (i, a, b, points) => {
@@ -97,7 +99,7 @@ const Canvas = (() => {
       .join(enter => enter.append("g").attr("class", "device")
         .call(g => g.append("rect").attr("x", d => d.x).attr("y", d => d.y).attr("width", d => d.w).attr("height", d => d.h).attr("rx", 3))
         .call(g => g.append("text").attr("class", "name").attr("x", d => d.x + 6).attr("y", d => d.y + 14).text(d => d.label))
-        .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + 25).text(d => fitText(d.connectors.join(" "), d.w - 12, 5.4)))
+        .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + 25).text(d => fitText(d.own, d.w - 12, 5.4)))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); }))
       .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit);
 
@@ -112,6 +114,7 @@ const Canvas = (() => {
   }
 
   function select(id) {
+    if (model && model.aliases[id]) id = model.aliases[id];
     selected = id;
     selectedDevice = deviceOf[id] || id;
     pinSelected = pinIds.has(id);

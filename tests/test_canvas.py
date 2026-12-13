@@ -144,3 +144,60 @@ def test_brz_systems_and_homes(brz):
     assert "DIODE:p84-2" in meter and not any(d.startswith("Diode in Combination Meter") for d in devs)
     horn = next(s for s in m["systems"] if s["name"] == "Horn")
     assert {"HORN relay", "High Pitched Horn Assembly"} <= set(horn["devices"])
+
+
+def test_block_drawn_on_two_pages_is_one():
+    # a diode inside meter M, fed from M-1, drawn on pages 1 and 2 with page-scoped ids; on page 1 a second diode
+    # fed from M-2 shares its cathode node (two parts, not copies)
+    def blk(cid, p, page):
+        return {"id": f"{cid}-{p}", "kind": "pin", "connector": cid, "pin": p, "ctype": "part", "at": [[page, 0, 0]]}
+    nodes = {n["id"]: n for n in [
+        pin("M", "1", pages=(1, 2)), pin("M", "2", pages=(1,)),
+        blk("DIODE:p1-1", "A", 1), blk("DIODE:p1-1", "K", 1), blk("DIODE:p1-2", "A", 1), blk("DIODE:p1-2", "K", 1),
+        blk("DIODE:p2-1", "A", 2), blk("DIODE:p2-1", "K", 2),
+        blk("Power Circuit in Meter", "*p1T1", 1), blk("Power Circuit in Meter", "*p2T1", 2)]}
+    nodes["S1"] = {"id": "S1", "kind": "splice"}
+    w = lambda a, b, page: {"a": a, "b": b, "kind": "wire", "color": "", "page": page}
+    edges = [w("M-1", "DIODE:p1-1-A", 1), w("M-2", "DIODE:p1-2-A", 1),
+             w("DIODE:p1-1-K", "S1", 1), w("DIODE:p1-2-K", "S1", 1), w("S1", "Power Circuit in Meter-*p1T1", 1),
+             w("M-1", "DIODE:p2-1-A", 2), w("DIODE:p2-1-K", "Power Circuit in Meter-*p2T1", 2)]
+    comps = {"M": {"id": "M", "type": "part", "name": "Meter", "pins": ["M-1", "M-2"], "pages": [1, 2]},
+             "DIODE:p1-1": {"id": "DIODE:p1-1", "type": "part", "name": "Diode in Meter", "pins": ["DIODE:p1-1-A", "DIODE:p1-1-K"], "pages": [1]},
+             "DIODE:p1-2": {"id": "DIODE:p1-2", "type": "part", "name": "Diode in Meter", "pins": ["DIODE:p1-2-A", "DIODE:p1-2-K"], "pages": [1]},
+             "DIODE:p2-1": {"id": "DIODE:p2-1", "type": "part", "name": "Diode in Meter", "pins": ["DIODE:p2-1-A", "DIODE:p2-1-K"], "pages": [2]},
+             "Power Circuit in Meter": {"id": "Power Circuit in Meter", "type": "part", "name": "Power Circuit in Meter",
+                                        "pins": ["Power Circuit in Meter-*p1T1", "Power Circuit in Meter-*p2T1"], "pages": [1, 2]}}
+    m = canvas_model({"nodes": nodes, "edges": edges, "components": comps,
+                      "pages": {"1": {"system": "Meter"}, "2": {"system": "Meter / Lighting"}}})
+    assert m["aliases"] == {"DIODE:p2-1-A": "DIODE:p1-1-A", "DIODE:p2-1-K": "DIODE:p1-1-K",
+                            "Power Circuit in Meter-*p2T1": "Power Circuit in Meter-*p1T1"}
+    meter = next(d for d in m["devices"] if d["id"] == "Meter")
+    assert meter["connectors"] == ["M", "DIODE:p1-1", "DIODE:p1-2", "Power Circuit in Meter"]
+    kept = {x["id"]: x for x in meter["pins"]}
+    assert "DIODE:p2-1-A" not in kept and kept["DIODE:p1-1-A"]["systems"] == ["Lighting", "Meter"]
+    assert kept["DIODE:p1-1-A"]["block"] == "Diode"
+    links = {(l["a"], l["b"]) for l in m["links"]}
+    assert ("DIODE:p1-1-A", "M-1") in links and not any("p2-1" in a + b for a, b in links)
+
+
+def test_brz_meter_copies_merged(brz):
+    g, m = brz
+    meter = next(d for d in m["devices"] if d["id"] == "Combination Meter Assembly")
+    assert len(meter["connectors"]) < 100                    # 141 drawings before
+    kept = {x["id"] for d in m["devices"] for x in d["pins"]}
+    assert set(m["aliases"].values()) <= kept and not set(m["aliases"]) & kept
+    # the meter's two power diodes (from D7-1 and D7-2), drawn on a dozen pages, are two diodes
+    fed = {}
+    for l in m["links"]:
+        for a, b in ((l["a"], l["b"]), (l["b"], l["a"])):
+            if a.startswith("DIODE:") and a.endswith("-A") and b in ("D7-1", "D7-2") and a in {x["id"] for x in meter["pins"]}:
+                fed.setdefault(b, set()).add(a)
+    assert {k: len(v) for k, v in fed.items()} == {"D7-1": 1, "D7-2": 1}
+    # never two pins of one block drawn on one page in a merged pin
+    by = {}
+    for p, k in m["aliases"].items():
+        by.setdefault(k, [k]).append(p)
+    for pins in by.values():
+        drawn = [(g["components"][g["nodes"][p]["connector"]].get("name"), p.split("*p")[1][:3] if "*p" in p else
+                  g["components"][g["nodes"][p]["connector"]]["pages"][0]) for p in pins]
+        assert len(drawn) == len(set(drawn)), pins
