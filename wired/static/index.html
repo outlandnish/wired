@@ -308,9 +308,30 @@ let SIM = false, SIMRES = null;
 /* the simulation itself is sim/src/sim.ts (wired/static/sim.js), shared with Python's `wired validate` */
 let MODEL = null;
 function simModel() { return MODEL && MODEL.G === G ? MODEL : (MODEL = WiredSim.model(G)); }
-function simulate() {
-  return WiredSim.simulate(simModel(), { state: STATE, options: OPT, overrides: OVR, inputs: INPUTS, noEcu: NO_ECU });
+/* the clock: power state and input changes are recorded as they happen, so timed rules play out in real time
+   (turn signals blink, lock relays pulse, the defogger times out, courtesy lights stay on after a door shuts) */
+const CLOCK = { t0: performance.now(), events: [] };
+const simNow = () => (performance.now() - CLOCK.t0) / 1000;
+const hasTiming = () => (G.ecu_logic || []).some(r => r.timing);
+function simCfg() {
+  const cfg = { state: STATE, options: OPT, overrides: OVR, inputs: INPUTS, noEcu: NO_ECU };
+  if (NO_ECU || !hasTiming()) return cfg;                      // supply classes: no clock
+  const snap = { state: STATE, inputs: Object.fromEntries((G.inputs || []).map(i => [i.id, INPUTS[i.id] || ""])) };
+  const last = CLOCK.events[CLOCK.events.length - 1];
+  if (!last || JSON.stringify([last.state, last.inputs]) !== JSON.stringify([snap.state, snap.inputs]))
+    CLOCK.events.push({ t: simNow(), ...snap });
+  return { ...cfg, timeline: { now: simNow(), events: CLOCK.events } };
 }
+function simulate() {
+  return WiredSim.simulate(simModel(), simCfg());
+}
+function restartClock() { CLOCK.t0 = performance.now(); CLOCK.events = []; refreshAll(); }
+let LASTGATES = "";
+setInterval(() => {                                            // redraw when a timed rule changes (a blink, a pulse ending)
+  if (!G || !SIM || !SIMRES || NO_ECU || !hasTiming()) return;
+  const g = JSON.stringify(WiredSim.timedGates(simModel(), simCfg()).gates);
+  if (g !== LASTGATES) { LASTGATES = g; refreshAll(); }
+}, 200);
 function runSim() { SIMRES = SIM ? simulate() : null; }
 /* Supply class of every point, from the circuit alone: simulate each power state with nothing overridden;
    what is live in OFF is battery-constant, ACC / IG / START otherwise; whatever only goes live when one
@@ -740,6 +761,20 @@ function selectPin(nid, stay) {
   else drawOverlay();
 }
 
+/* what loses its feed if this fuse blows, worked out by the simulation with the fuse out (the driver inputs and
+   switches as set now; "all on" sets lights, wipers, fogs, defogger, horn, brake... first) */
+let PROTECT_ALL = false;
+function protectsHTML(c) {
+  const cfg = { options: OPT, overrides: OVR, inputs: PROTECT_ALL ? { ...INPUTS, ...(G.inputs_all_on || {}) } : INPUTS };
+  const r = WiredSim.protects(simModel(), cfg, c.id);
+  const parts = Object.entries(r.parts).sort((a, b) => b[1].length - a[1].length || byNum(a[0], b[0]));
+  return `<div class="h">If it blows <span class="sub">${c.rating ? esc(c.rating) + " · " : ""}${parts.length} parts lose their feed
+    · <span class="link" id="protAll">${PROTECT_ALL ? "with your inputs" : "with everything on"}</span></span></div>
+    <div class="card" style="font-size:12px">${parts.length ? parts.map(([cid, sts]) =>
+      `<div class="item" data-comp="${esc(cid)}"><span>${esc((G.components[cid] || {}).name || cid)}</span>
+       <span class="sub">${sts.length === 4 ? "always" : esc(sts.join(", "))}</span></div>`).join("")
+      : '<span class="sub">nothing with the switches as they are; try "with everything on"</span>'}</div>`;
+}
 function selectComp(id) {
   const c = G.components[id]; if (!c) return;
   INSP = { comp: id };
@@ -762,6 +797,7 @@ function selectComp(id) {
     ${c.see_page && c.see_page.length ? `<div>locator</div><div>see p. ${c.see_page.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>` : ""}
     <div>on pages</div><div>${c.pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div></div></div>
     ${behaviourHTML(c)}
+    ${c.type === "fuse" ? protectsHTML(c) : ""}
     ${faceHTML(c, null)}
     <div class="h">Pins (${c.pins.length})</div><table>`;
   for (const [p, r] of rows) {
@@ -774,6 +810,7 @@ function selectComp(id) {
   h += "</table>";
   $("#insp").innerHTML = h;
   bindInsp();
+  if ($("#protAll")) $("#protAll").onclick = () => { PROTECT_ALL = !PROTECT_ALL; SILENT = true; selectComp(id); SILENT = false; };
   const first = c.pages[0];
   if (SILENT) { if (mode === "page") drawOverlay(); return; }
   if (mode === "schem") { renderSchematic(id, null); return; }
@@ -1154,7 +1191,8 @@ function renderPower() {
   let h = tabsHTML() + `<div class="card">
     <div class="seg2">${[["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"], ["RUN", "Running"]].map(([v, l]) =>
       `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.</div></div>`;
+    <div class="sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.</div>
+    ${SIM && hasTiming() ? `<div class="sub" title="Blinking, lock pulses, the defogger timer and courtesy light delay follow this clock (assumed timings)">clock ${simNow().toFixed(1)} s since ${CLOCK.events.length ? "the first change" : "start"} · <span class="link" id="clockReset">restart</span></div>` : ""}</div>`;
   if (SIMRES) {
     const R = SIMRES;
     const relays = Object.keys(R.rel).filter(k => R.rel[k]).sort(byNum);
@@ -1188,6 +1226,7 @@ function renderPower() {
   }
   $("#left").innerHTML = h;
   bindTabs();
+  if ($("#clockReset")) $("#clockReset").onclick = restartClock;
   $("#left").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => {
     const v = b.dataset.pstate;
     SIM = !!v; STATE = v || null;

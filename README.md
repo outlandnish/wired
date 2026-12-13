@@ -93,6 +93,8 @@ wired validate out/graph.json           # the simulation against the repair manu
 wired coverage manual.pdf --graph out/graph.json  # everything drawn is in the graph
 wired audit  out/graph.json             # cross-page checks (colours, faces, known manual errors)
 wired diff   old.json new.json          # connections lost / gained between two builds
+wired protects FUSE [--all-on]          # what loses its feed if a fuse blows
+wired network                           # buses, who's on them, gateways
 wired query  out/graph.json RELAY:HORN  # every pin of a component and where it goes
 wired query  out/graph.json A49-2       # one circuit: colors, pass-throughs, destinations, pages
 wired debug  manual.pdf 302             # page302_debug.png with the extraction drawn on top
@@ -190,7 +192,35 @@ flash → TAIL, H-LP and DIM relays; a door open → courtesy and room lights; t
 lines; fog, rear defogger and lock requests → their relays; the WIPER relay (whose coil the diagram never draws)
 on with the ignition. **These are assumed** (usual Toyota/Subaru behaviour, marked `"source": "assumed"`):
 neither the wiring diagram nor the repair manual's tables state them. Timing (blinking, lock pulses, the
-defogger timer) isn't modelled: a request holds its relay on.
+defogger timer) follows a clock (below).
+
+## Time
+
+The simulation can play out over time. Give it a timeline (what changed when) and a moment, and the timed rules
+follow it: turn signals and hazards blink (0.8 s, half on), lock / unlock / trunk requests pulse their relay
+(0.3 s), the rear defogger switches itself off after 15 minutes, and the courtesy lights stay on 15 s after a
+door shuts. These timings are assumed (usual values, in `wired/logic.py`). In the viewer the clock runs by
+itself: every change of power state or driver input is recorded as it happens (the Power tab shows the clock,
+with **restart**). Without a timeline (`wired validate`, a plain `Sim`), a timed rule acts while its condition
+holds, so a blinking lamp shows lit.
+
+```python
+Sim(graph, options=car, timeline={"now": 1.5, "events": [{"t": 0, "state": "ON"},
+                                                         {"t": 1, "inputs": {"turn": "left"}}]}).run()
+```
+
+## Fuses and the network
+
+- **What a fuse protects**: `wired protects "TAIL" [--all-on] [--input lights=Tail]`, or a fuse's **If it
+  blows** list in the viewer: the simulation runs with the fuse out in OFF, ACC, ON and Running, and lists every
+  part that loses its feed (and in which states), with the switches as set or "with everything on". The battery's
+  + terminal is the only power source once it's wired through the fusible links, so this works for the links too
+  (80A MAIN takes the ECM, the ID Code Box...).
+- **Network**: `wired network` lists each bus (CAN, the two LIN buses, the immobiliser line, the airbag sensor
+  chain, the transponder lines, the window switches' UART link, the diagnostic line), who sits on it, and the
+  gateways: units on more than one bus (the Main Body ECU is on CAN, LIN, the immobiliser line, a transponder line
+  and a UART link). Only wiring is shown: what goes over each bus isn't in these manuals.
+- **Wire sizes** aren't in this wiring diagram (it gives colours only), so there's no wire-size data.
 
 ## Known manual errors
 

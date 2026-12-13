@@ -25,9 +25,12 @@ var WiredSim = (() => {
     edgeOK: () => edgeOK,
     inputOverrides: () => inputOverrides,
     model: () => model,
+    protects: () => protects,
+    protectsJSON: () => protectsJSON,
     simulate: () => simulate,
     simulateJSON: () => simulateJSON,
-    switchClosed: () => switchClosed
+    switchClosed: () => switchClosed,
+    timedGates: () => timedGates
   });
 
   // src/sim.ts
@@ -105,6 +108,7 @@ var WiredSim = (() => {
       this.state = cfg.state || null;
       this.inputs = cfg.inputs || {};
       this.noEcu = !!cfg.noEcu;
+      this.gates = cfg.gates || null;
       this.ovr = { ...inputOverrides(this.G, this.inputs, this.state), ...this.hand };
     }
     edgeOK(ei) {
@@ -124,7 +128,7 @@ var WiredSim = (() => {
       const G = this.G, c = G.components[cid];
       if (!c) return [];
       const ep = pin.slice(pin.lastIndexOf("-") + 1), full = (p) => `${cid}-${p}`;
-      if (c.type === "fuse") return c.pins.filter((p) => p !== pin);
+      if (c.type === "fuse") return this.ovr[cid] === "blown" ? [] : c.pins.filter((p) => p !== pin);
       const b = c.behavior;
       if (!b) return this.mode !== "live" ? [] : c.load ? c.pins.filter((p) => p !== pin) : [].concat(...(c.passes || []).filter((pr) => pr.includes(pin))).filter((q) => q !== pin);
       if (b.kind === "diode") return this.mode === "live" && ep === "A" ? [full("K")] : [];
@@ -244,14 +248,16 @@ var WiredSim = (() => {
       const autos = [].concat(...[...autoPins].map((d) => this.m.ecuOutputs.filter((x) => x.driver === d).map((o) => ({ d, o, a: allow[d] }))));
       const logic = this.noEcu ? [] : G.ecu_logic || [];
       let live = /* @__PURE__ */ new Set(), gnd = /* @__PURE__ */ new Set(), it = 0;
-      let lSink = [], lFeed = [], lRel = /* @__PURE__ */ new Map();
+      let lSink = [], lFeed = [], lRel = /* @__PURE__ */ new Map(), actIdx = [];
       for (; it < 16; it++) {
         const srcs = baseS.concat(autos.filter((a) => a.a !== "gnd" && gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map((a) => a.d));
         const grounds = baseG.concat(autos.filter((a) => a.a !== "src" && live.has(a.o.otherPin)).map((a) => a.d), lSink);
         const prevL = live.size, prevG = gnd.size;
         gnd = this.spread(grounds, rel, "gnd");
         live = this.spread(srcs.concat(this.pullups.filter((p) => !gnd.has(p)), lFeed), rel, "live", gnd);
-        const act = logic.filter((r) => (!r.any_gnd.length || r.any_gnd.some((p) => gnd.has(p))) && r.all_gnd.every((p) => gnd.has(p)) && (r.all_live || []).every((p) => live.has(p)) && (!r.when || this.inputs[r.when[0]] === r.when[1]) && (!r.states || r.states.includes(this.state)));
+        const raw = (r) => (!r.any_gnd.length || r.any_gnd.some((p) => gnd.has(p))) && r.all_gnd.every((p) => gnd.has(p)) && (r.all_live || []).every((p) => live.has(p)) && (!r.when || this.inputs[r.when[0]] === r.when[1]) && (!r.states || r.states.includes(this.state));
+        actIdx = logic.map((r, i) => i).filter((i) => this.gates && logic[i].timing && i in this.gates ? this.gates[i] : raw(logic[i]));
+        const act = actIdx.map((i) => logic[i]);
         lSink = [].concat(...act.map((r) => r.sink));
         lFeed = [].concat(...act.map((r) => r.feed || []));
         lRel = /* @__PURE__ */ new Map();
@@ -274,15 +280,102 @@ var WiredSim = (() => {
       G.edges.forEach((e, i) => {
         if (live.has(e.a) && live.has(e.b) && this.conducts(i)) liveEdges.add(i);
       });
-      return { live, gnd, rel, why, liveEdges, autoPins, manual, iterations: it + 1 };
+      return { live, gnd, rel, why, liveEdges, autoPins, manual, logic: actIdx, iterations: it + 1 };
     }
   };
   function simulate(m, cfg) {
-    return new Run(m, cfg).run();
+    if (!cfg.timeline) return new Run(m, cfg).run();
+    const { state, inputs } = at(cfg, cfg.timeline.now);
+    return new Run(m, { ...cfg, state, inputs, gates: timedGates(m, cfg).gates }).run();
+  }
+  function at(cfg, t) {
+    const evs = [...cfg.timeline.events].sort((a, b) => a.t - b.t);
+    let state = evs.length ? null : cfg.state || null;
+    let inputs = evs.length ? {} : { ...cfg.inputs || {} };
+    for (const e of evs) {
+      if (e.t > t) break;
+      if (e.state !== void 0) state = e.state;
+      if (e.inputs) inputs = { ...inputs, ...e.inputs };
+    }
+    for (const k of Object.keys(inputs)) if (!inputs[k]) delete inputs[k];
+    return { state, inputs };
+  }
+  function timedGates(m, cfg) {
+    const tl = cfg.timeline, logic = m.G.ecu_logic || [];
+    const timed = logic.map((r, i) => i).filter((i) => logic[i].timing);
+    const gates = {};
+    if (!timed.length) return { gates, next: null };
+    const times = [.../* @__PURE__ */ new Set([0, ...tl.events.map((e) => e.t)])].filter((t) => t <= tl.now).sort((a, b) => a - b);
+    const cache = m._raw = m._raw || /* @__PURE__ */ new Map();
+    const rawAt = times.map((t) => {
+      const { state, inputs } = at(cfg, t);
+      const key = JSON.stringify([state, inputs, cfg.options || {}, cfg.overrides || {}, !!cfg.noEcu]);
+      if (!cache.has(key)) {
+        if (cache.size > 200) cache.clear();
+        cache.set(key, new Set(new Run(m, { ...cfg, state, inputs, timeline: void 0, gates: void 0 }).run().logic));
+      }
+      return cache.get(key);
+    });
+    const now = tl.now;
+    let next = null;
+    const soon = (dt) => {
+      if (dt > 1e-9 && (next === null || dt < next)) next = dt;
+    };
+    for (const i of timed) {
+      const tm = logic[i].timing;
+      let rise = null, fall = null, on = false;
+      for (let k = 0; k < rawAt.length; k++) {
+        const v = rawAt[k].has(i);
+        if (v && !on) rise = times[k];
+        if (!v && on) fall = times[k];
+        on = v;
+      }
+      let g = false;
+      if (tm.kind === "blink") {
+        const per = tm.period || 0.8, duty = tm.duty || 0.5;
+        if (on && rise !== null) {
+          const ph = ((now - rise) % per + per) % per;
+          g = ph < per * duty;
+          soon(g ? per * duty - ph : per - ph);
+        }
+      } else if (tm.kind === "pulse" || tm.kind === "timer") {
+        g = on && rise !== null && now - rise < tm.s;
+        if (g && rise !== null) soon(tm.s - (now - rise));
+      } else if (tm.kind === "hold") {
+        g = on || fall !== null && now - fall < tm.s;
+        if (!on && g && fall !== null) soon(tm.s - (now - fall));
+      } else g = on;
+      gates[i] = g;
+    }
+    return { gates, next };
+  }
+  function protects(m, cfg, fuse, states) {
+    const G = m.G, out = { fuse, states: {}, parts: {} };
+    const skip = (cid) => !cid || cid === fuse || ["jb", "joint", "junction"].includes((G.components[cid] || {}).type);
+    for (const st of states || ["OFF", "ACC", "ON", "RUN"]) {
+      const a = simulate(m, { ...cfg, state: st });
+      const b = simulate(m, { ...cfg, state: st, overrides: { ...cfg.overrides || {}, [fuse]: "blown" } });
+      const lost = [];
+      a.live.forEach((p) => {
+        if (!b.live.has(p) && (G.nodes[p] || {}).kind === "pin") lost.push(p);
+      });
+      out.states[st] = lost.sort();
+      for (const p of lost) {
+        const cid = G.nodes[p].connector;
+        if (skip(cid)) continue;
+        out.parts[cid] = out.parts[cid] || [];
+        if (!out.parts[cid].includes(st)) out.parts[cid].push(st);
+      }
+    }
+    return out;
+  }
+  function protectsJSON(m, cfg, fuse, states) {
+    return JSON.stringify(protects(m, cfg, fuse, states));
   }
   function simulateJSON(m, cfg) {
     const r = simulate(m, cfg);
     return JSON.stringify({
+      logic: r.logic,
       live: [...r.live].sort(),
       gnd: [...r.gnd].sort(),
       rel: r.rel,

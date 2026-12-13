@@ -60,8 +60,10 @@ CATALOG = [
      "parts": [(r"^turn signal flasher", {"on": "gnd:@EHW"})]},
     {"id": "horn", "label": "Horn button", "settings": ["released", "pressed"],
      "parts": [(r"^horn button", {"pressed": "gnd:*"})]},
+    # the body ECU's RDSW input: wired to the button on the manual A/C panel; with automatic A/C the request
+    # comes from the A/C panel over the network, so the input stands for the request either way
     {"id": "rear_defog", "label": "Rear defogger button", "settings": ["off", "on"],
-     "parts": [(r"heater control", {"on": "gnd:@RDEF+"})]},
+     "parts": [(r"^main body ecu", {"on": "gnd:@RDSW"})]},
     # a request the body ECU gets over the air or from a door switch it reads internally: no switch to set,
     # the body ECU rules act on the setting itself (wired/logic.py)
     {"id": "locks", "label": "Door lock request", "settings": ["none", "lock", "unlock", "unlock driver",
@@ -186,3 +188,9 @@ def read_condition(text, prev=None):
                 found[inp] = val
                 t = ""
     return found, t
+
+
+# "everything on": a driver doing everything at once, for asking what a fuse protects
+ALL_ON = {"lights": "Head", "beam": "High", "fog": "on", "wiper": "Low", "washer": "On", "rear_defog": "on",
+          "horn": "pressed", "brake": "pressed", "gear": "reverse", "hazard": "on", "map_light": "on",
+          "seat_heat_lh": "High", "seat_heat_rh": "High", "door_lh": "open", "door_rh": "open"}

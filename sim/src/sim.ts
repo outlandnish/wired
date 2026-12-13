@@ -30,11 +30,18 @@ export interface Graph {
 export interface Config {
   state?: string | null;                 // OFF / ACC / ON / START / RUN, or none (no power state)
   options?: Dict<boolean>;               // vehicle options: {"Automatic transmission (A/T)": false, ...}
-  overrides?: Dict<string>;              // set by hand: relay id -> on/off, "drive:<pin>" -> high/low/auto,
+  overrides?: Dict<string>;              // set by hand: relay id -> on/off, fuse id -> blown, "drive:<pin>" -> high/low/auto,
                                          // "<cid>" / "<cid>@k" -> pressed/open/closed/to:<pin>, "<cid>#t" -> position
   inputs?: Dict<string>;                 // driver inputs: {"brake": "pressed", "lights": "Head", ...}
   noEcu?: boolean;                       // power modes only: no ECU decisions (internal grounds stay)
+  // time: what happened when (seconds), and the moment to show. State and inputs at `now` are the events' up to
+  // then, applied in order; timed rules (blinking, pulses, timers, delays) are judged from when their conditions
+  // came and went. Without it, timed rules act as if steadily on (a blinking lamp shows lit).
+  timeline?: Timeline;
+  gates?: Dict<boolean>;                 // (worked out from the timeline) rule index -> acting now
 }
+
+export interface Timeline { now: number; events: { t: number; state?: string | null; inputs?: Dict<string> }[] }
 
 export interface Result {
   live: Set<string>;
@@ -44,6 +51,7 @@ export interface Result {
   liveEdges: Set<number>;
   autoPins: Set<string>;
   manual: Set<string>;                   // pins whose level came from the manual's ECU rules
+  logic: number[];                       // the graph.ecu_logic rules acting (indexes)
   iterations: number;
 }
 
@@ -137,6 +145,7 @@ class Run {
   state: string | null;
   inputs: Dict<string>;
   noEcu: boolean;
+  gates: Dict<boolean> | null;
   mode: "live" | "gnd" = "live";
   ruled: Dict<string> = {};   // relay-coil outputs the manual sets in this state: pin -> high / low
   pullups: string[] = [];     // unit inputs pulled up inside: high unless something grounds them
@@ -148,6 +157,7 @@ class Run {
     this.state = cfg.state || null;
     this.inputs = cfg.inputs || {};
     this.noEcu = !!cfg.noEcu;
+    this.gates = cfg.gates || null;
     this.ovr = { ...inputOverrides(this.G, this.inputs, this.state), ...this.hand };
   }
 
@@ -168,7 +178,7 @@ class Run {
     const G = this.G, c = G.components[cid];
     if (!c) return [];
     const ep = pin.slice(pin.lastIndexOf("-") + 1), full = (p: string) => `${cid}-${p}`;
-    if (c.type === "fuse") return c.pins.filter((p: string) => p !== pin);
+    if (c.type === "fuse") return this.ovr[cid] === "blown" ? [] : c.pins.filter((p: string) => p !== pin);
     const b = c.behavior;
     // a load (valve, injector, motor...) or a choke inside a part: a feed shows through, ground doesn't flow back
     if (!b) return this.mode !== "live" ? [] : c.load ? c.pins.filter((p: string) => p !== pin)
@@ -293,16 +303,20 @@ class Run {
     // the body ECU's (and flasher's) reaction to the switches it reads: assumed usual rules, wired/logic.py
     const logic = this.noEcu ? [] : (G.ecu_logic || []);
     let live = new Set<string>(), gnd = new Set<string>(), it = 0;
-    let lSink: string[] = [], lFeed: string[] = [], lRel = new Map<string, string>();
+    let lSink: string[] = [], lFeed: string[] = [], lRel = new Map<string, string>(), actIdx: number[] = [];
     for (; it < 16; it++) {
       const srcs = baseS.concat(autos.filter(a => a.a !== "gnd" && gnd.has(a.o.otherPin) && !live.has(a.o.otherPin)).map(a => a.d));
       const grounds = baseG.concat(autos.filter(a => a.a !== "src" && live.has(a.o.otherPin)).map(a => a.d), lSink);
       const prevL = live.size, prevG = gnd.size;
       gnd = this.spread(grounds, rel, "gnd");
       live = this.spread(srcs.concat(this.pullups.filter(p => !gnd.has(p)), lFeed), rel, "live", gnd);
-      const act = logic.filter((r: any) => (!r.any_gnd.length || r.any_gnd.some((p: string) => gnd.has(p)))
+      const raw = (r: any) => (!r.any_gnd.length || r.any_gnd.some((p: string) => gnd.has(p)))
         && r.all_gnd.every((p: string) => gnd.has(p)) && (r.all_live || []).every((p: string) => live.has(p))
-        && (!r.when || this.inputs[r.when[0]] === r.when[1]) && (!r.states || r.states.includes(this.state)));
+        && (!r.when || this.inputs[r.when[0]] === r.when[1]) && (!r.states || r.states.includes(this.state));
+      // a timed rule follows its gate (blinking, a pulse, a timer, a delay) when there's a timeline
+      actIdx = logic.map((r: any, i: number) => i).filter((i: number) =>
+        this.gates && logic[i].timing && i in this.gates ? this.gates[i] : raw(logic[i]));
+      const act = actIdx.map((i: number) => logic[i]);
       lSink = ([] as string[]).concat(...act.map((r: any) => r.sink));
       lFeed = ([] as string[]).concat(...act.map((r: any) => r.feed || []));
       lRel = new Map();
@@ -322,18 +336,114 @@ class Run {
     }
     const liveEdges = new Set<number>();
     G.edges.forEach((e, i) => { if (live.has(e.a) && live.has(e.b) && this.conducts(i)) liveEdges.add(i); });
-    return { live, gnd, rel, why, liveEdges, autoPins, manual, iterations: it + 1 };
+    return { live, gnd, rel, why, liveEdges, autoPins, manual, logic: actIdx, iterations: it + 1 };
   }
 }
 
 export function simulate(m: Model, cfg: Config): Result {
-  return new Run(m, cfg).run();
+  if (!cfg.timeline) return new Run(m, cfg).run();
+  const { state, inputs } = at(cfg, cfg.timeline.now);
+  return new Run(m, { ...cfg, state, inputs, gates: timedGates(m, cfg).gates }).run();
+}
+
+/* state and inputs at time t: the events up to then, applied in order (with no events, cfg's own) */
+function at(cfg: Config, t: number) {
+  const evs = [...(cfg.timeline as Timeline).events].sort((a, b) => a.t - b.t);
+  let state: string | null = evs.length ? null : (cfg.state || null);
+  let inputs: Dict<string> = evs.length ? {} : { ...(cfg.inputs || {}) };
+  for (const e of evs) {
+    if (e.t > t) break;
+    if (e.state !== undefined) state = e.state;
+    if (e.inputs) inputs = { ...inputs, ...e.inputs };
+  }
+  for (const k of Object.keys(inputs)) if (!inputs[k]) delete inputs[k];
+  return { state, inputs };
+}
+
+/* When each timed rule acts at timeline.now, and how long until one of them changes (for a viewer's clock).
+   Conditions only change at events, so each event is simulated once (without timing) to see which rules'
+   conditions hold from then on; those snapshots are kept on the model. */
+export function timedGates(m: Model, cfg: Config): { gates: Dict<boolean>; next: number | null } {
+  const tl = cfg.timeline as Timeline, logic = m.G.ecu_logic || [];
+  const timed = logic.map((r: any, i: number) => i).filter((i: number) => logic[i].timing);
+  const gates: Dict<boolean> = {};
+  if (!timed.length) return { gates, next: null };
+  const times = [...new Set([0, ...tl.events.map(e => e.t)])].filter(t => t <= tl.now).sort((a, b) => a - b);
+  const cache = ((m as any)._raw = (m as any)._raw || new Map<string, Set<number>>());
+  const rawAt = times.map(t => {
+    const { state, inputs } = at(cfg, t);
+    const key = JSON.stringify([state, inputs, cfg.options || {}, cfg.overrides || {}, !!cfg.noEcu]);
+    if (!cache.has(key)) {
+      if (cache.size > 200) cache.clear();
+      cache.set(key, new Set(new Run(m, { ...cfg, state, inputs, timeline: undefined, gates: undefined }).run().logic));
+    }
+    return cache.get(key) as Set<number>;
+  });
+  const now = tl.now;
+  let next: number | null = null;
+  const soon = (dt: number) => { if (dt > 1e-9 && (next === null || dt < next)) next = dt; };
+  for (const i of timed) {
+    const tm = logic[i].timing;
+    // when its condition last came on, and last went off (before now)
+    let rise: number | null = null, fall: number | null = null, on = false;
+    for (let k = 0; k < rawAt.length; k++) {
+      const v = rawAt[k].has(i);
+      if (v && !on) rise = times[k];
+      if (!v && on) fall = times[k];
+      on = v;
+    }
+    let g = false;
+    if (tm.kind === "blink") {
+      const per = tm.period || 0.8, duty = tm.duty || 0.5;
+      if (on && rise !== null) {
+        const ph = ((now - rise) % per + per) % per;
+        g = ph < per * duty;
+        soon(g ? per * duty - ph : per - ph);
+      }
+    } else if (tm.kind === "pulse" || tm.kind === "timer") {
+      g = on && rise !== null && now - rise < tm.s;
+      if (g && rise !== null) soon(tm.s - (now - rise));
+    } else if (tm.kind === "hold") {
+      g = on || (fall !== null && now - fall < tm.s);
+      if (!on && g && fall !== null) soon(tm.s - (now - fall));
+    } else g = on;
+    gates[i] = g;
+  }
+  return { gates, next };
+}
+
+/* What a fuse protects: what loses its feed when it blows, in the power states given (default OFF, ACC, ON,
+   RUN), with the switches and driver inputs as set. A part counts when any of its pins loses its feed; parts
+   behind a relay the fuse feeds (or whose coil it feeds) count too. */
+export interface Protects { fuse: string; states: Dict<string[]>; parts: Dict<string[]> }
+export function protects(m: Model, cfg: Config, fuse: string, states?: string[]): Protects {
+  const G = m.G, out: Protects = { fuse, states: {}, parts: {} };
+  const skip = (cid: string) => !cid || cid === fuse || ["jb", "joint", "junction"].includes((G.components[cid] || {}).type);
+  for (const st of states || ["OFF", "ACC", "ON", "RUN"]) {
+    const a = simulate(m, { ...cfg, state: st });
+    const b = simulate(m, { ...cfg, state: st, overrides: { ...(cfg.overrides || {}), [fuse]: "blown" } });
+    const lost: string[] = [];
+    a.live.forEach(p => { if (!b.live.has(p) && (G.nodes[p] || {}).kind === "pin") lost.push(p); });
+    out.states[st] = lost.sort();
+    for (const p of lost) {
+      const cid = G.nodes[p].connector;
+      if (skip(cid)) continue;
+      (out.parts[cid] = out.parts[cid] || []);
+      if (!out.parts[cid].includes(st)) out.parts[cid].push(st);
+    }
+  }
+  return out;
 }
 
 /* for Python: plain lists in, plain lists out */
+export function protectsJSON(m: Model, cfg: Config, fuse: string, states?: string[]): string {
+  return JSON.stringify(protects(m, cfg, fuse, states));
+}
+
 export function simulateJSON(m: Model, cfg: Config): string {
   const r = simulate(m, cfg);
   return JSON.stringify({
+    logic: r.logic,
     live: [...r.live].sort(), gnd: [...r.gnd].sort(), rel: r.rel, why: r.why, manual: [...r.manual].sort(),
     autoPins: [...r.autoPins].sort(),
   });

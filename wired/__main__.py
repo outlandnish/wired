@@ -36,6 +36,12 @@ def main(argv=None):
     cv.add_argument("-p", "--pages", default=""); cv.add_argument("-n", type=int, default=20)
     va = sub.add_parser("validate"); va.add_argument("graph", nargs="?", default="out/graph.json"); va.add_argument("-n", type=int, default=40)
     va.add_argument("--option", action="append", default=[], help='vehicle option, e.g. "Automatic transmission (A/T)=no"')
+    pr = sub.add_parser("protects", help="what loses its feed when a fuse blows")
+    pr.add_argument("fuse"); pr.add_argument("graph", nargs="?", default="out/graph.json")
+    pr.add_argument("--input", action="append", default=[], help='a driver input, e.g. "lights=Head" (repeatable)')
+    pr.add_argument("--all-on", action="store_true", help="with everything switched on (lights, wipers, fogs, horn...)")
+    nw = sub.add_parser("network", help="the buses, who is on them, and the gateways between them")
+    nw.add_argument("graph", nargs="?", default="out/graph.json")
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
     d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")
     a = ap.parse_args(argv)
@@ -59,6 +65,35 @@ def main(argv=None):
     elif a.cmd == "validate":
         from .validate import main as va_main
         va_main(a.graph, a.n, a.option)
+    elif a.cmd == "protects":
+        import json
+        from .sim import protects
+        with open(a.graph) as f:
+            g = json.load(f)
+        fid = a.fuse if a.fuse.startswith("FUSE:") else "FUSE:" + a.fuse
+        if fid not in g["components"]:
+            print(f"no fuse {fid!r}"); return 1
+        ins = dict(g.get("inputs_all_on") or {}) if a.all_on else {}
+        ins.update(dict(x.split("=", 1) for x in a.input))
+        r = protects(g, fid, g.get("car") or {}, ins)
+        c = g["components"][fid]
+        print(f"{fid} ({c.get('rating', '?')}, {c.get('box', '')}): what loses its feed if it blows"
+              + (", with everything on" if a.all_on else "") + (f", with {', '.join(a.input)}" if a.input else "") + ":")
+        for cid, sts in sorted(r["parts"].items(), key=lambda x: (-len(x[1]), x[0])):
+            print(f"  {(g['components'].get(cid) or {}).get('name', cid)} ({cid}): {', '.join(sts)}")
+        if not r["parts"]:
+            print("  nothing, with the switches as they are (try --input lights=Head, wiper=Low...)")
+    elif a.cmd == "network":
+        import json
+        with open(a.graph) as f:
+            g = json.load(f)
+        for b in g.get("buses", []):
+            print(f"{b['name']} ({', '.join(b.get('lines', []))}): {', '.join(b['devices'])}")
+        gw = (g.get("network") or {}).get("gateways", {})
+        if gw:
+            print("gateways (units on more than one bus):")
+            for d, bs in gw.items():
+                print(f"  {d}: {', '.join(bs)}")
     elif a.cmd == "servicemanual":
         from .servicemanual import main as sm_main
         sm_main(a.pdf, a.out)

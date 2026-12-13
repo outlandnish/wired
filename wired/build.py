@@ -500,6 +500,14 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             sources.update(f"{C}-{p}" for p in supply if f"{C}-{p}" in nodes)
         else:
             sources.update(p for p in c["pins"] if not p.endswith("-*"))
+    # once the battery's + terminal is wired through the fusible links, it is the only source: everything else is
+    # fed through the circuit (so a blown link or fuse takes its circuits down); the power chart's battery-live
+    # points stay a fallback for a diagram where the battery lead isn't read
+    bat_plus = [p for p in comps.get("Battery", {}).get("pins", []) if p in sources
+                and any(nodes.get(x, {}).get("kind") != "ground" for e in edges if p in (e["a"], e["b"])
+                        for x in (e["a"], e["b"]) if x != p)]
+    if bat_plus:
+        sources = set(bat_plus)
     log(f"power sources: {len(sources)} battery-live pins")
     power_check = {"unconfirmed_feeds": unconfirmed, "fuse_system_missing": ft_miss,
                    "fuses_not_in_graph": sorted(n for n, i in ftable.items() if fuse_id(n, i) not in comps)}
@@ -857,6 +865,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             edges[:] = [e for e in edges if e["a"] not in comps[cid]["pins"] and e["b"] not in comps[cid]["pins"]]
             del comps[cid]
     merge_redrawn_elements(comps, nodes, edges, log)
+    merge_redrawn_block_pins(comps, nodes, edges, log)
     for c in comps.values():
         if c.get("device"):
             c["device"] = [d for d in c["device"] if d in comps]
@@ -877,12 +886,15 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         "sources": sorted(sources),
         "places": places,
         "buses": buses,
+        "network": network_summary(buses),
     }
     from .sim import SECTION_VARIANTS
     graph["section_variants"] = [[rx, "i", f, v] for rx, f, v in SECTION_VARIANTS]
     from .inputs import resolve as resolve_inputs
     from .logic import resolve as resolve_logic
     graph["inputs"] = resolve_inputs(graph)
+    from .inputs import ALL_ON
+    graph["inputs_all_on"] = {k: v for k, v in ALL_ON.items() if any(i["id"] == k for i in graph["inputs"])}
     graph["ecu_logic"] = resolve_logic(graph)
     log(f"body ECU rules (assumed, not in the manual): {'; '.join(r['label'] for r in graph['ecu_logic'])}")
     log(f"driver inputs: {', '.join(i['label'] for i in graph['inputs'])}")
@@ -925,7 +937,19 @@ BUS_KINDS = [   # signal (pin function) patterns -> bus kind
     ("Airbag sensor", r"^BUS(IN|OUT)$"),
     ("Transponder", r"^TXCT$"),
     ("Diagnostic", r"^(TC|SIL|TS)$"),
+    ("UART", r"^UART\d*$"),                  # window master switch <-> passenger switch; body ECU <-> transponder ECU
 ]
+
+
+def network_summary(buses):
+    """Which units sit on more than one bus (gateways between them) and each unit's buses."""
+    by_dev = defaultdict(list)
+    for b in buses:
+        for d in b["devices"]:
+            if b["name"] not in by_dev[d]:
+                by_dev[d].append(b["name"])
+    return {"units": {d: v for d, v in sorted(by_dev.items())},
+            "gateways": {d: v for d, v in sorted(by_dev.items()) if len(v) > 1}}
 
 
 def unify_relay_leads(comps, nodes, edges, pages, alias, log=print):
@@ -1078,6 +1102,102 @@ def merge_redrawn_elements(comps, nodes, edges, log=print):
         out.append(e)
     edges[:] = out
     log(f"redrawn elements: {len({v.rsplit('-', 1)[0] for v in rename})} copies merged into the part they repeat")
+
+
+def merge_redrawn_block_pins(comps, nodes, edges, log=print):
+    """A block inside a device (the meter's CAN Driver, CPU, LED Driver...) is one part, but each page draws its
+    leads again with page-local names (*p84B1, *p131B1...). Leads that reach the same outside pins (CAN Driver
+    -> D7-6 on every page) are one lead. Leads that only run to another block (CAN Driver <-> CPU) are paired
+    page by page in drawing order: those internal links aren't simulated, so the pairing only tidies the
+    listing."""
+    rx = re.compile(r"-\*p(\d+)([A-Z])(\d+)$")
+    blocks = {cid for cid, c in comps.items() if c.get("type") == "part" and not cid.startswith(ELEMENT)
+              and any(rx.search(p) for p in c["pins"])}
+    if not blocks:
+        return
+    adj = defaultdict(set)
+    for e in edges:
+        if e["kind"] in ("wire", "jb", "internal"):
+            adj[e["a"]].add(e["b"])
+            adj[e["b"]].add(e["a"])
+
+    def anchors(p):
+        seen, st, out = {p}, [p], set()
+        while st:
+            x = st.pop()
+            for y in adj[x]:
+                if y in seen:
+                    continue
+                seen.add(y)
+                n = nodes.get(y, {})
+                if n.get("kind") == "pin":
+                    out.add(y)
+                elif n.get("kind") == "ground":
+                    out.add("GND")
+                else:
+                    st.append(y)
+        return out
+    rename = {}
+    for cid in sorted(blocks):
+        by_page = defaultdict(list)
+        for p in comps[cid]["pins"]:
+            m = rx.search(p)
+            if m:
+                by_page[int(m.group(1))].append(p)
+        if len(by_page) < 2:
+            continue
+        outside = {}                       # signature of outside pins -> representative lead
+        partner = defaultdict(list)        # other block -> [(page, leads in drawing order)]
+        for pg in sorted(by_page):
+            for p in sorted(by_page[pg], key=lambda q: (rx.search(q).group(2), int(rx.search(q).group(3)))):
+                an = anchors(p)
+                ext = frozenset(a for a in an if nodes.get(a, {}).get("connector") not in blocks)
+                if ext:
+                    same = [q for q in by_page[pg] if q != p and frozenset(
+                        a for a in anchors(q) if nodes.get(a, {}).get("connector") not in blocks) == ext]
+                    if same:
+                        continue               # two leads of one drawing to the same place: can't tell apart
+                    if ext in outside:
+                        rename[p] = outside[ext]
+                    else:
+                        outside[ext] = p
+                        fn = {nodes[a].get("func") for a in ext if nodes.get(a, {}).get("func")}
+                        if len(fn) == 1 and not nodes[p].get("func"):
+                            nodes[p]["func"] = fn.pop()          # the lead to D7-6 is the CANH side
+                else:
+                    others = {nodes.get(a, {}).get("connector") for a in an} & blocks
+                    if len(others) == 1:
+                        partner[others.pop()].append((pg, p))
+        for other, leads in partner.items():
+            pages = defaultdict(list)
+            for pg, p in leads:
+                pages[pg].append(p)
+            counts = {len(v) for v in pages.values()}
+            if len(counts) != 1:
+                continue
+            first = pages[min(pages)]
+            for pg, v in pages.items():
+                for a, b in zip(v, first):
+                    if a != b:
+                        rename[a] = b
+    if not rename:
+        return
+    for old, new in rename.items():
+        o = nodes.pop(old, {})
+        kn = nodes[new]
+        kn["at"] = (kn.get("at") or []) + [a for a in o.get("at") or [] if a not in (kn.get("at") or [])]
+        cid = old.rsplit("-*p", 1)[0]
+        comps[cid]["pins"] = [p for p in comps[cid]["pins"] if p != old]
+    seen, out = set(), []
+    for e in edges:
+        e["a"], e["b"] = rename.get(e["a"], e["a"]), rename.get(e["b"], e["b"])
+        k = (e["a"], e["b"], e["kind"], e.get("color"), e.get("page"))
+        if e["a"] == e["b"] or k in seen:
+            continue
+        seen.add(k)
+        out.append(e)
+    edges[:] = out
+    log(f"blocks drawn on several pages: {len(rename)} leads joined to the same lead on their first drawing")
 
 
 def find_buses(comps, nodes, edges):

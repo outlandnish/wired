@@ -57,6 +57,10 @@ class _Engine:
         with self._lock:
             return json.loads(self.ctx.eval("WiredSim.simulateJSON(M, " + json.dumps(cfg) + ")"))
 
+    def call(self, fn, *args):
+        with self._lock:
+            return json.loads(self.ctx.eval(f"WiredSim.{fn}(M, " + ", ".join(json.dumps(a) for a in args) + ")"))
+
     def close(self):
         try:
             self.ctx.close()
@@ -85,13 +89,15 @@ atexit.register(_Engine.close_all)      # V8's threads keep the interpreter from
 
 
 class Sim:
-    def __init__(self, graph, state=None, options=None, overrides=None, ecu=True, inputs=None):
+    def __init__(self, graph, state=None, options=None, overrides=None, ecu=True, inputs=None, timeline=None):
         self.G = graph
         self.state = state
         self.opt = options or {}            # vehicle options: {"Automatic transmission (A/T)": False, ...}
         self.ovr = dict(overrides or {})    # set by hand: relay id, "drive:<pin>", "<cid>#<table>", ...
         self.inputs = dict(inputs or {})    # driver inputs: {"brake": "pressed"}
         self.use_ecu = ecu                  # False: power states only, no ECU decisions (internal grounds stay)
+        # {"now": seconds, "events": [{"t": 0, "state": "ON"}, {"t": 2, "inputs": {"turn": "left"}}, ...]}
+        self.timeline = timeline
         self._adj = None
 
     # ---- structure (which pins and edges belong to this car); no simulation rules here
@@ -111,7 +117,18 @@ class Sim:
         return True
 
     def run(self):
-        r = _Engine.of(self.G).run({"state": self.state, "options": self.opt, "overrides": self.ovr,
-                                    "inputs": self.inputs, "noEcu": not self.use_ecu})
-        return Result(set(r["live"]), set(r["gnd"]), r["rel"], frozenset(r["manual"]), r["why"],
-                      frozenset(r["autoPins"]))
+        cfg = {"state": self.state, "options": self.opt, "overrides": self.ovr, "inputs": self.inputs,
+               "noEcu": not self.use_ecu}
+        if self.timeline:
+            cfg["timeline"] = self.timeline
+        r = _Engine.of(self.G).run(cfg)
+        res = Result(set(r["live"]), set(r["gnd"]), r["rel"], frozenset(r["manual"]), r["why"],
+                     frozenset(r["autoPins"]))
+        res.logic = r["logic"]
+        return res
+
+
+def protects(graph, fuse, options=None, inputs=None, states=None):
+    """What loses its feed when `fuse` blows: {"states": {state: [pins]}, "parts": {component: [states]}}."""
+    return _Engine.of(graph).call("protectsJSON", {"options": options or {}, "inputs": inputs or {}}, fuse,
+                                  states or ["OFF", "ACC", "ON", "RUN"])

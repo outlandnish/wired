@@ -213,7 +213,7 @@ def test_buses_and_sources(tmp_path):
     assert {"Certification ECU Assembly", "ID Code Box", "IGN1 Steering Lock Actuator Assembly"} in lin
     assert {"Main Body ECU", "Power Window Regulator Master Switch Assembly"} in lin
     assert {"ECM", "ID Code Box", "Main Body ECU", "Certification ECU Assembly"} <= buses["Immobiliser"]
-    assert "A76-1" in g["sources"] and "FUSE:HORN NO.1-1" not in g["sources"]   # horn fuses sit behind the relay
+    assert g["sources"] == ["Battery-*T1"]           # the battery feeds everything through the fusible links
     ps = g["components"]["_power_states"]["relays"]
     assert set(ps["ACC"]) == {"RELAY:ACC1", "RELAY:ACC2"} and "RELAY:IG2" in ps["IG2"]
 
@@ -748,3 +748,47 @@ def test_known_manual_errors(tmp_path):
     car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True}
     rows = validate(g, options=car, log=lambda *a: None)
     assert not any(r["pin"] == "3A-28" and r["page"] == 2955 for r in rows)
+
+
+def test_timing_network_and_fuses(tmp_path):
+    from wired.build import build
+    from wired.sim import Sim, protects
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    car = {"Automatic transmission (A/T)": False, "Smart Entry & Start System": True, "Automatic A/C": True}
+    tl = lambda now, *ev: {"now": now, "events": [dict(t=t, **e) for t, e in ev]}
+    run = lambda now, *ev: Sim(g, options=car, timeline=tl(now, *ev)).run()
+    on = (0, {"state": "ON"})
+    # the flasher blinks (0.8 s, half on) from when the turn switch goes on
+    left = (1.0, {"inputs": {"turn": "left"}})
+    assert [("D61-3" in run(t, on, left).live) for t in (1.1, 1.5, 1.9, 2.3)] == [True, False, True, False]
+    # a lock request pulses its relay; the defogger times out after 15 min; courtesy lights hold 15 s
+    unl = (3.0, {"inputs": {"locks": "unlock"}})
+    assert run(3.1, on, unl).rel.get("RELAY:D DR UNLOCK") and not run(3.6, on, unl).rel.get("RELAY:D DR UNLOCK")
+    df = (5.0, {"inputs": {"rear_defog": "on"}})
+    assert run(600, on, df).rel.get("RELAY:RR DEF") and not run(906, on, df).rel.get("RELAY:RR DEF")
+    op, sh = (2.0, {"inputs": {"door_lh": "open"}}), (8.0, {"inputs": {"door_lh": "closed"}})
+    assert "E2-1" in run(20, (0, {"state": "OFF"}), op, sh).gnd and "E2-1" not in run(24, (0, {"state": "OFF"}), op, sh).gnd
+    # without a timeline, timed rules act while their condition holds (a turn lamp shows lit)
+    assert "D61-3" in Sim(g, state="ON", options=car, inputs={"turn": "left"}).run().live
+    # the battery + terminal feeds everything, so a fusible link takes its circuits with it
+    assert g["sources"] == ["Battery-*T1"]
+    p = protects(g, "FUSE:HORN NO.1", car, g["inputs_all_on"])
+    assert set(p["parts"]) == {"A49"} and not protects(g, "FUSE:HORN NO.1", car, {})["parts"]
+    assert {"A35", "A33"} <= set(protects(g, "FUSE:MAIN", car, g["inputs_all_on"])["parts"])
+    # the network: gateways are units on more than one bus
+    gw = g["network"]["gateways"]
+    assert "CAN" in gw["Main Body ECU"] and "LIN 2" in gw["Main Body ECU"]
+    assert any(b["kind"] == "UART" and "Power Window Regulator Master Switch Assembly" in b["devices"] for b in g["buses"])
+
+
+def test_redrawn_block_leads_listed_once(tmp_path):
+    from wired.build import build
+    g = build(PDF, str(tmp_path), log=lambda *a: None, decisions=False)
+    c = g["components"]["CAN Driver in Combination Meter Assembly"]
+    # drawn on 13 pages, four leads: CANH / CANL to D7-6 / D7-7, two to the CPU
+    assert len(c["pins"]) == 4 and len(c["pages"]) >= 13
+    funcs = sorted(g["nodes"][p].get("func") or "" for p in c["pins"])
+    assert funcs == ["", "", "CANH", "CANL"]
+    canh = next(p for p in c["pins"] if g["nodes"][p].get("func") == "CANH")
+    assert len(g["nodes"][canh]["at"]) >= 13
+    assert any("D7-6" in (e["a"], e["b"]) for e in g["edges"] if canh in (e["a"], e["b"]))
