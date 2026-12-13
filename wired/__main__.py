@@ -10,7 +10,7 @@
   wired validate [out/graph.json]           check the model against the service manual's terminal test values
   wired servicemanual sm.pdf [-o out.json]  one service manual's ECU terminal tables + abbreviations
   wired diff old.json new.json              pins that gained / lost connections between two builds
-  wired mcp [out/graph.json]                serve the car to Claude Desktop / Claude Code (MCP over stdio)
+  wired mcp [out/graph.json]                serve the car to MCP clients (stdio)
   wired merge base.pdf swap.pdf -o out/mycar  one car from two manuals: body from one, engine bay from the other
   wired boundary out/mycar/graph.json       where the swapped harness meets the body: what doesn't line up
 """
@@ -75,7 +75,7 @@ def main(argv=None):
     bd.add_argument("--answer", metavar="PIN=ANSWER", help="as-swap (wired like the engine bay's car), unused, "
                     "as-drawn, works (checked on the car), or clear; saved with your decisions, then merged again")
     bd.add_argument("--note", default="")
-    mc = sub.add_parser("mcp", help="answer questions about the car from Claude Desktop / Claude Code (MCP, stdio)")
+    mc = sub.add_parser("mcp", help="serve the car to MCP clients (stdio)")
     mc.add_argument("graph", nargs="?", default="out/graph.json")
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
     d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")

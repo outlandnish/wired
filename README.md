@@ -52,19 +52,20 @@ wired network                                       # buses and who's on them
 wired validate out/graph.json                       # the simulation against the repair manual's test values
 wired audit / coverage / diff / debug               # checks on the extraction
 wired merge    body.pdf engine.pdf -o out/mycar     # one car from two manuals (an engine swap)
-wired mcp      [out/graph.json]                     # answer questions in Claude (MCP)
+wired mcp      [out/graph.json]                     # an MCP server for AI assistants
 ```
 
-## Asking Claude (MCP)
+## MCP server
 
-`wired mcp` serves the graph to Claude Code or Claude Desktop, so questions like "why is the stop lamp dead
-with the brake pressed?" get answers from this car's wiring. It needs Node 18+.
+`wired mcp` is an MCP server over the graph, so an AI assistant can answer questions like "why is the stop lamp
+dead with the brake pressed?" from this car's wiring. It runs locally over stdio and needs Node 18+. Point your
+MCP client at:
 
 ```
-claude mcp add wired -- uv run --directory ~/dev/wired python -m wired mcp
+uv run --directory /path/to/wired python -m wired mcp
 ```
 
-Claude Desktop setup and the tools: [docs/mcp.md](docs/mcp.md).
+Client config and the tools: [docs/mcp.md](docs/mcp.md).
 
 ## More
 
@@ -73,7 +74,7 @@ Claude Desktop setup and the tools: [docs/mcp.md](docs/mcp.md).
 - [The simulation](docs/simulation.md): power states, ECU outputs, the repair manual, validation, driver inputs,
   timing, fuses and buses
 - [Engine swaps](docs/engine-swaps.md): one car from two manuals
-- [Asking Claude (MCP)](docs/mcp.md): setup and tools
+- [MCP server](docs/mcp.md): setup and tools
 
 ## Development
 

@@ -1,4 +1,4 @@
-"""`wired mcp [graph.json]`: serve the car to Claude Desktop / Claude Code over MCP (stdio).
+"""`wired mcp [graph.json]`: serve the car to MCP clients (stdio).
 
 The server is TypeScript (sim/src/mcp.ts over the query layer in sim/src/query.ts) and runs under Node. This
 builds it into wired/mcp_server.js when it's missing or older than its sources, then hands the process over to
@@ -35,7 +35,7 @@ def _version(node):
 
 
 def find_node():
-    """Node 18 or newer: $WIRED_NODE, then PATH, then the usual install places. Apps like Claude Desktop start
+    """Node 18 or newer: $WIRED_NODE, then PATH, then the usual install places. Desktop apps start
     servers without your shell's PATH, so nvm / Volta / fnm / asdf / Homebrew installs are looked for directly."""
     home = os.path.expanduser("~")
     cands = [os.environ.get("WIRED_NODE"), shutil.which("node")]
@@ -74,7 +74,7 @@ def ensure_built(node):
 
 
 def find_graph(path):
-    """The graph as given, else relative to the project (Claude Desktop starts servers in another folder)."""
+    """The graph as given, else relative to the project (desktop apps start servers in another folder)."""
     for p in (path, os.path.join(ROOT, path)):
         if os.path.exists(p):
             return os.path.abspath(p)

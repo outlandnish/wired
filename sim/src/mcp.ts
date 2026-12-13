@@ -1,4 +1,4 @@
-/* An MCP server over the query layer, so Claude Desktop or Claude Code can answer questions about the car from the
+/* An MCP server over the query layer, so an MCP client can answer questions about the car from the
    graph rather than from memory:   node wired/mcp_server.js out/graph.json   (or: python -m wired mcp)
 
    It runs locally over stdio, reads graph.json once, and only reads: nothing it does changes the graph or your
