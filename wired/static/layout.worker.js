@@ -2,8 +2,8 @@
    Each home system is an ELK layered graph (pins as ports); systems are packed as boxes. Cached in IndexedDB by
    layout version + input hash. */
 
-const LAYOUT_VERSION = 1;
-const PIN_GAP = 13, HEAD = 26, CHAR = 6.2, KEEP = 4;
+const LAYOUT_VERSION = 3;
+const PIN_GAP = 13, HEAD = 32, CHAR = 6.2, KEEP = 4;
 const OTHER = "(no system)";
 
 const idb = () => new Promise((res, rej) => {
@@ -56,7 +56,7 @@ function elkGraph(input) {
       }
     }
   }
-  // sides set here: ELK 0.12's FREE port constraints crash on some graphs (the SRS cluster)
+  // ports placed here, in pin order below the name: ELK 0.12's FREE port constraints crash on the SRS cluster
   const flow = {};
   for (const list of edges.values()) for (const e of list) {
     flow[e.sources[0]] = (flow[e.sources[0]] || 0) + 1;
@@ -72,19 +72,14 @@ function elkGraph(input) {
     return side;
   };
   const node = p => {
-    const side = sides(p);
+    const side = sides(p), row = { WEST: 0, EAST: 0 };
     const label = Math.max(0, ...p.pins.map(x => x.label.length));
-    return {
-      id: "P:" + p.id,
-      width: Math.round(Math.max(96, Math.min(260, Math.max(p.name.length, p.id.length + 2) * CHAR + 16, label * CHAR * 2 + 40))),
-      height: HEAD + 10,
-      layoutOptions: {
-        "elk.portConstraints": "FIXED_SIDE", "elk.nodeSize.constraints": "PORTS MINIMUM_SIZE",
-        "elk.nodeSize.minimum": `(96, ${HEAD + 10})`, "elk.spacing.portPort": String(PIN_GAP),
-        "elk.portAlignment.default": "BEGIN", "elk.padding": `[top=${HEAD},left=0,bottom=6,right=0]`,
-      },
-      ports: p.pins.map(x => ({ id: x.id, width: 4, height: 4, layoutOptions: { "elk.port.side": side[x.id] } })),
-    };
+    const width = Math.round(Math.max(96, Math.min(260, Math.max(p.name.length, p.id.length + 2) * CHAR + 16, label * CHAR * 2 + 40)));
+    const ports = p.pins.map(x => {
+      const s = side[x.id], i = row[s]++;
+      return { id: x.id, width: 4, height: 4, x: s === "WEST" ? -2 : width - 2, y: HEAD + i * PIN_GAP - 2, layoutOptions: { "elk.port.side": s } };
+    });
+    return { id: "P:" + p.id, width, height: HEAD + Math.max(row.WEST, row.EAST, 1) * PIN_GAP, layoutOptions: { "elk.portConstraints": "FIXED_POS" }, ports };
   };
   return {
     id: "root",

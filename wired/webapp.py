@@ -50,7 +50,7 @@ def fetch_vendor(log=print):
 
 def main(out, vendor=None, log=print):
     os.makedirs(out, exist_ok=True)
-    for f in ("sim.js", "backend.js", "worker.js", "layout.worker.js", "elk.bundled.js"):
+    for f in ("sim.js", "backend.js", "worker.js", "layout.worker.js", "elk.bundled.js", "canvas.js", "d3.min.js"):
         shutil.copy(os.path.join(STATIC, f), os.path.join(out, f))
     # the Python package, for the worker to load into Pyodide
     src = {}

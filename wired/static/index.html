@@ -9,10 +9,12 @@
     --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e3e1db;
     --accent: #d9480f; --accent-soft: rgba(217, 72, 15, .16); --sel: #1c7ed6;
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --wire-w: #c9c6bf; --wire-b: #111;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #161615; --panel: #1f1f1d; --ink: #ecebe7; --muted: #9a988f; --line: #33322e;
-            --accent: #ff7a3d; --accent-soft: rgba(255, 122, 61, .2); --sel: #4dabf7; }
+            --accent: #ff7a3d; --accent-soft: rgba(255, 122, 61, .2); --sel: #4dabf7;
+            --wire-w: #f4f4f4; --wire-b: #8a887f; }
     #page img { filter: invert(.92) hue-rotate(180deg); }
   }
   * { box-sizing: border-box; }
@@ -79,6 +81,23 @@
   .seg button.on { background: var(--accent) !important; color: #fff !important; }
   #toolbar select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
     border-radius: 5px; padding: 2px 4px; }
+  #canvas { flex: 1; position: relative; overflow: hidden; display: none; }
+  #canvas.on { display: block; }
+  .cv { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
+  .cv .clusters rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+  .cvlabels div { position: absolute; left: 0; top: 0; margin: 4px 8px; padding: 1px 5px; border-radius: 4px; font-weight: 600;
+    color: var(--muted); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+  .cv .routes path { fill: none; stroke-width: 1.2px; vector-effect: non-scaling-stroke; stroke-opacity: .85; }
+  .cv .part rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; cursor: pointer; }
+  .cv .part.on rect { stroke: var(--accent); stroke-width: 2.5px; }
+  .cv .part text { pointer-events: none; font-size: 9px; }
+  .cv .part .pid { font: 600 9px var(--mono); fill: var(--ink); }
+  .cv .part .pname { fill: var(--muted); }
+  .cv.far .part text { display: none; }
+  .cv .pin circle { fill: var(--muted); cursor: pointer; }
+  .cv .pin text { font: 7px var(--mono); fill: var(--ink); pointer-events: none; }
+  .cv .pin.on circle { fill: var(--accent); r: 4px; }
+  .cvstatus { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: var(--muted); pointer-events: none; }
   #schem { flex: 1; overflow: auto; display: none; padding: 14px 18px 40px; }
   #schem.on { display: block; }
   #schem h3 { margin: 0 0 2px; font-family: var(--mono); font-size: 16px; }
@@ -187,7 +206,7 @@
     <div id="toolbar">
       <button id="prev">‹</button><button id="next">›</button>
       <span class="code" id="pno"></span>
-      <span class="seg"><button id="mPage" class="on">Page</button><button id="mSchem">Schematic</button></span>
+      <span class="seg"><button id="mPage" class="on">Page</button><button id="mCanvas">Canvas</button><button id="mSchem" hidden>Schematic</button></span>
       <span id="pageTools"><button id="zout">−</button> <button id="zin">+</button></span>
       <span id="schemTools" style="display:none">follow through devices
         <select id="depth"><option value="0">off</option><option value="1" selected>1 hop</option><option value="2">2 hops</option></select>
@@ -196,11 +215,14 @@
     </div>
     <div id="scroll"><div id="page"><img id="img" alt=""><svg id="ov"></svg></div></div>
     <div id="schem"></div>
+    <div id="canvas"></div>
   </section>
   <aside id="right"><div id="insp"><div class="empty">Click a pin or search.</div></div></aside>
 </main>
+<script src="d3.min.js"></script>
 <script src="sim.js"></script>
 <script src="backend.js"></script>
+<script src="canvas.js"></script>
 <script>
 const WIRE = { B:"#111", W:"#f4f4f4", R:"#e03131", G:"#2f9e44", L:"#1c7ed6", Y:"#fcc419", BR:"#8b4513",
   LG:"#8ce99a", GR:"#868e96", O:"#fd7e14", P:"#f783ac", SB:"#74c0fc", V:"#7048e8", BE:"#e9d8a6",
@@ -761,6 +783,7 @@ function selectPin(nid, stay) {
   const onPage = n.at.find(a => a[0] === cur);
   if (SILENT) return;
   if (mode === "schem") { renderSchematic(n.connector || nid, nid); return; }
+  if (mode === "canvas") { Canvas.select(nid); return; }
   if (!stay || !onPage) showPage((n.at.find(a => pgs.includes(a[0])) || n.at[0])[0]);
   else drawOverlay();
 }
@@ -818,6 +841,7 @@ function selectComp(id) {
   const first = c.pages[0];
   if (SILENT) { if (mode === "page") drawOverlay(); return; }
   if (mode === "schem") { renderSchematic(id, null); return; }
+  if (mode === "canvas") { Canvas.select(id); return; }
   if (!c.pages.includes(cur) && first) showPage(first); else drawOverlay();
 }
 
@@ -923,9 +947,11 @@ function crumbLabel([c, p]) {
 const SHOW_THROUGH = new Set(["jb", "joint", "junction"]);
 function setMode(m, fromHistory) {
   mode = m;
-  $("#mPage").classList.toggle("on", m === "page"); $("#mSchem").classList.toggle("on", m === "schem");
+  for (const [b, v] of [["#mPage", "page"], ["#mCanvas", "canvas"], ["#mSchem", "schem"]]) $(b).classList.toggle("on", m === v);
   $("#scroll").style.display = m === "page" ? "" : "none";
   $("#schem").classList.toggle("on", m === "schem");
+  $("#canvas").classList.toggle("on", m === "canvas");
+  for (const id of ["#prev", "#next", "#pno", "#ptitle"]) $(id).style.display = m === "page" ? "" : "none";
   $("#pageTools").style.display = m === "page" ? "" : "none";
   $("#schemTools").style.display = m === "schem" ? "" : "none";
   if (m === "schem") {
@@ -935,10 +961,23 @@ function setMode(m, fromHistory) {
     if (fromHistory) return;
     if (root) renderSchematic(root, selComp ? (G.nodes[sel.id] && !G.components[sel.id] ? sel.id : null) : schemPin);
     else $("#schem").innerHTML = '<div class="empty">Select a component or pin.</div>';
-  } else drawOverlay();
+  } else if (m === "canvas") showCanvas();
+  else drawOverlay();
+}
+let canvasMounted = false;
+function showCanvas() {
+  if (!canvasMounted) {
+    canvasMounted = true;
+    Canvas.mount($("#canvas"), G, {
+      colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
+      onPart: id => id ? selectComp(id) : Canvas.select(null),
+      onPin: selectPin,
+    }).then(() => sel && Canvas.select(sel.id), e => { $("#canvas").textContent = "layout failed: " + e.message; });
+  }
 }
 $("#mPage").onclick = () => setMode("page");
 $("#mSchem").onclick = () => setMode("schem");
+$("#mCanvas").onclick = () => setMode("canvas");
 $("#depth").onchange = $("#allpins").onchange = () => schemRoot && renderSchematic(schemRoot, schemPin);
 
 const isGround = nid => nid === "GND" || (G.nodes[nid] || {}).kind === "ground";
@@ -1428,7 +1467,8 @@ Backend.init().then(g => {
   if (STATE) { SIM = true; runSim(); }
   if (Object.keys(OPT).length) { $("#optsBtn").classList.add("active"); $("#optsBtn").textContent = `Vehicle options (${Object.keys(OPT).length})`; }
   const want = new URLSearchParams(location.search);
-  if (want.get("view") === "schem") setMode("schem");
+  if (want.get("view") === "schem") { $("#mSchem").hidden = false; setMode("schem"); }
+  if (want.get("view") === "canvas") setMode("canvas");
   if (want.get("comp")) selectComp(want.get("comp"));
   else if (want.get("pin")) selectPin(want.get("pin"));
   else showPage(+(want.get("page") || pages[0]));
