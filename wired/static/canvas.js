@@ -6,7 +6,7 @@ const Canvas = (() => {
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, layout, svg, scene, zoom, badge, labels;
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null, hover = null;
-  let devices = [], wires = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
+  let devices = [], wires = [], junctions = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
   const visible = (b, v) => b.x < v.x1 && b.x + b.w > v.x0 && b.y < v.y1 && b.y + b.h > v.y0;
   const bbox = pts => {
@@ -22,7 +22,7 @@ const Canvas = (() => {
     badge = d3.select(el).append("div").attr("class", "cvstatus");
     svg = d3.select(el).insert("svg", ".cvstatus").attr("class", "cv");
     scene = svg.append("g");
-    for (const c of ["clusters", "wires", "devices", "pins"]) scene.append("g").attr("class", c);
+    for (const c of ["clusters", "wires", "junctions", "devices", "pins"]) scene.append("g").attr("class", c);
     labels = d3.select(el).insert("div", ".cvstatus").attr("class", "cvlabels");
     zoom = d3.zoom().scaleExtent([0.02, 2.5]).on("zoom", ev => { t = ev.transform; scene.attr("transform", t); schedule(); });
     svg.call(zoom).on("dblclick.zoom", null);
@@ -55,20 +55,30 @@ const Canvas = (() => {
   function show(l, skeleton) {
     layout = l;
     svg.classed("skeleton", skeleton);
-    devices = model.devices.map(d => ({ ...d, ...layout.devices[d.id], label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) }));
+    devices = model.devices.map(d => {
+      const top = d.pins.some(x => layout.ports[x.id].side === "N") ? layout.band : 0;      // pins along the top: name below them
+      return { ...d, ...layout.devices[d.id], top, label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) };
+    });
     for (const d of devices) {
-      pinsOf[d.id] = d.pins.map(x => ({ ...x, ...layout.ports[x.id], label: fitText(WiredSim.pinLabel(x, d.connectors.length > 1), d.w / 2 - 10, 4.3) }));
+      pinsOf[d.id] = d.pins.map(x => {
+        const port = layout.ports[x.id], room = port.side === "N" || port.side === "S" ? layout.band - 8 : d.w / 2 - 10;
+        return { ...x, ...port, label: fitText(WiredSim.pinLabel(x, d.connectors.length > 1), room, 4.3) };
+      });
       for (const id of [...d.connectors, ...d.pins.map(x => x.id), ...d.inside.flatMap(b => b.drawings)]) deviceOf[id] = d.id;
     }
+    // a junction stands for the pins it branches to
+    const pinsAt = id => layout.junctions[id] ? layout.junctions[id].pins : [id];
     wires = layout.routes.map((r, i) => {
-      const link = linkOf[r.a + "|" + r.b] || { colours: [], pages: [] };
-      return { id: i, a: r.a, b: r.b, link, d: "M" + r.points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(r.points) };
+      const as = pinsAt(r.a), bs = pinsAt(r.b), ends = [...as, ...bs];
+      const link = as.flatMap(a => bs.map(b => linkOf[a + "|" + b])).find(Boolean) || { colours: [], pages: [] };
+      return { id: i, ends, link, d: "M" + r.points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(r.points) };
     });
+    junctions = Object.entries(layout.junctions).map(([id, j]) => ({ id, ...j, w: 0, h: 0 }));
     const clusters = Object.entries(layout.clusters);
     scene.select(".clusters").selectAll("rect").data(clusters, d => d[0]).join("rect")
       .attr("x", d => d[1].x).attr("y", d => d[1].y).attr("width", d => d[1].w).attr("height", d => d[1].h).attr("rx", 14);
     labels.selectAll("div").data(clusters, d => d[0]).join("div").text(d => d[0]).attr("title", d => d[0]);
-    for (const c of ["wires", "devices", "pins"]) scene.select("." + c).selectAll("*").remove();
+    for (const c of ["wires", "junctions", "devices", "pins"]) scene.select("." + c).selectAll("*").remove();
     fit();
   }
 
@@ -91,7 +101,7 @@ const Canvas = (() => {
   const pinLit = x => !lit || x.systems.includes(lit);
   const wireLit = w => !lit || w.link.pages.some(p => sys().pages.has(p));
   // a wire touches a pin, or any pin of a device
-  const touches = (w, id, isPin) => !!id && [w.a, w.b].some(p => isPin ? p === id : deviceOf[p] === id);
+  const touches = (w, id, isPin) => !!id && w.ends.some(p => isPin ? p === id : deviceOf[p] === id);
   const wireSel = w => touches(w, pinSelected ? selected : selectedDevice, pinSelected);
   // idle wires are one quiet grey; selection, hover and a highlighted subsystem show their real colours
   const coloured = w => wireSel(w) || (hover && touches(w, hover.id, hover.pin)) || (!!lit && wireLit(w));
@@ -112,12 +122,15 @@ const Canvas = (() => {
       .join("path").attr("d", d => d[0].d).style("stroke", d => d[1] ? d[0].colour : null)
       .classed("on", d => d[1]).classed("sel", d => wireSel(d[0]))
       .order();
+    scene.select(".junctions").selectAll("circle").data(k >= LOD.wires ? junctions.filter(j => visible(j, v)) : [], d => d.id)
+      .join("circle").attr("cx", d => d.x).attr("cy", d => d.y).attr("r", 2.4)
+      .classed("on", j => wires.some(w => w.ends.some(p => j.pins.includes(p)) && coloured(w)));
 
     scene.select(".devices").selectAll("g").data(shown, d => d.id)
       .join(enter => enter.append("g").attr("class", "device")
         .call(g => g.append("rect").attr("x", d => d.x).attr("y", d => d.y).attr("width", d => d.w).attr("height", d => d.h).attr("rx", 3))
-        .call(g => g.append("text").attr("class", "name").attr("x", d => d.x + 6).attr("y", d => d.y + 14).text(d => d.label))
-        .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + 25).text(d => fitText(d.connectors.join(" "), d.w - 12, 5.4)))
+        .call(g => g.append("text").attr("class", "name").attr("x", d => d.x + 6).attr("y", d => d.y + d.top + 14).text(d => d.label))
+        .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + d.top + 25).text(d => fitText(d.connectors.join(" "), d.w - 12, 5.4)))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); })
         .on("mouseenter", (ev, d) => setHover({ id: d.id, pin: false })).on("mouseleave", () => setHover(null)))
       .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit);
@@ -126,8 +139,9 @@ const Canvas = (() => {
     scene.select(".pins").selectAll("g").data(pins, d => d.id)
       .join(enter => enter.append("g").attr("class", "pin")
         .call(g => g.append("circle").attr("cx", d => d.x).attr("cy", d => d.y).attr("r", 2.6))
-        .call(g => g.append("text").attr("x", d => d.x + (d.side === "E" ? -5 : 5)).attr("y", d => d.y + 3)
-          .attr("text-anchor", d => d.side === "E" ? "end" : "start").text(d => d.label))
+        .call(g => g.append("text").text(d => d.label).attr("text-anchor", d => d.side === "E" ? "end" : "start")
+          .attr("transform", d => d.side === "N" ? `translate(${d.x + 2.5},${d.y + 5}) rotate(90)` : d.side === "S" ? `translate(${d.x + 2.5},${d.y - 5}) rotate(-90)`
+            : `translate(${d.x + (d.side === "E" ? -5 : 5)},${d.y + 3})`))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onPin(d.id); })
         .on("mouseenter", (ev, d) => setHover({ id: d.id, pin: true })).on("mouseleave", () => setHover({ id: deviceOf[d.id], pin: false })))
       .classed("on", d => d.id === selected).classed("lit", pinLit);

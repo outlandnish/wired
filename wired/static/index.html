@@ -93,6 +93,8 @@
   .cv.skeleton .wires path { stroke-opacity: .5; }
   @keyframes cvpulse { 50% { fill-opacity: .4; } }
   .cv .wires path.sel { stroke-width: 2.6px; }
+  .cv .junctions circle { fill: var(--wire-idle); }
+  .cv .junctions circle.on { fill: var(--ink); }
   .cv .device rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; cursor: pointer; }
   .cv .device.on rect { stroke: var(--accent); stroke-width: 2.5px; }
   .cv .device text { pointer-events: none; }

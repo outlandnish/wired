@@ -42,6 +42,8 @@ def test_brz_layout(layouts, mode):
     inp, ls = layouts
     L = ls[mode]
     devs = {d["id"]: d for d in inp["devices"]}
+    owner = {x["id"]: d["id"] for d in inp["devices"] for x in d["pins"]}
+    dev_of = owner.get
     assert set(L["devices"]) == set(devs)
     assert set(L["ports"]) == {x["id"] for d in inp["devices"] for x in d["pins"]}
     for did, b in L["devices"].items():                      # every port on its device's outline
@@ -52,15 +54,18 @@ def test_brz_layout(layouts, mode):
     assert not any(overlaps(a, b) for i, a in enumerate(cs) for b in cs[i + 1:])
     bs = list(L["devices"].values())
     assert not any(overlaps(a, b) for i, a in enumerate(bs) for b in bs[i + 1:])
-    for r in L["routes"]:                                     # every wire starts and ends on its ports
-        ends = [L["ports"][r["a"]], L["ports"][r["b"]]]
+    at = {**L["ports"], **L["junctions"]}
+    for r in L["routes"]:                                     # every wire starts and ends on its ports / junctions
+        ends = [at[r["a"]], at[r["b"]]]
         for q in (r["points"][0], r["points"][-1]):
             assert min(abs(e["x"] - q[0]) + abs(e["y"] - q[1]) for e in ends) <= 4, r
+    for j in L["junctions"].values():                         # a junction branches to pins of one device
+        assert len(j["pins"]) > 1 and len({dev_of(p) for p in j["pins"]}) == 1
     if mode == "skeleton":
         return
     # every net with ends on two devices is routed
-    drawn = {frozenset((r["a"], r["b"])) for r in L["routes"]}
-    dev_of = {x["id"]: d["id"] for d in inp["devices"] for x in d["pins"]}
+    pins = lambda e: L["junctions"][e]["pins"] if e in L["junctions"] else [e]       # a junction: the pins it feeds
+    drawn = {frozenset([*pins(r["a"]), *pins(r["b"])]) for r in L["routes"]}
     for ends in inp["nets"]:
-        if len({dev_of[e] for e in ends if e in dev_of}) > 1:
+        if len({owner[e] for e in ends if e in owner}) > 1:
             assert any(p <= set(ends) for p in drawn), ends

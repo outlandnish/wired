@@ -2,7 +2,7 @@
    Modes "map", "regions" and "skeleton" (see elkLayout). Devices are nodes, pins are ports. Cached in IndexedDB by
    layout version, mode and input hash; `peek` answers from the cache only ({layout: null} on a miss). */
 
-const LAYOUT_VERSION = 7;
+const LAYOUT_VERSION = 10;
 const PIN_GAP = 13, HEAD = 32, CHAR = 6.2, KEEP = 6;
 const OTHER = "(no system)";
 
@@ -49,27 +49,41 @@ const HUB_TITLES = 3, SHARED = "Shared", GAP = 120;
 const regionOf = d => d.titles.length >= HUB_TITLES ? SHARED : d.titles[0] || OTHER;
 
 /* each net as a star from its most upstream end (supply -> load -> ground; outputs before inputs). ELK routes the
-   edges leaving one port as one hyperedge, so wires from one pin share a trunk. `key` splits nets into separately
-   laid out groups (the skeleton's regions); edges across groups are left out. */
+   edges leaving one port as one hyperedge, so wires from one pin share a trunk. Where a net reaches several pins of
+   one device (the ECM's +B and +B2), one wire runs to a junction beside it and branches there. `key` splits nets
+   into separately laid out groups (the skeleton's regions); edges across groups are left out. */
 function wiring(input, key) {
   const devOf = {}, dirOf = {};
   for (const d of input.devices) for (const pin of d.pins) { devOf[pin.id] = d; dirOf[pin.id] = pin.dir; }
   const score = e => devOf[e].rank * 4 + (dirOf[e] === "out" ? -1 : dirOf[e] === "in" ? 1 : 0);
-  const edges = new Map(), flow = {};
-  for (const ends of input.nets)
+  const edges = new Map(), flow = {}, junctions = {};          // junction id -> {device, pins}
+  const add = (g, a, b) => {
+    const list = edges.get(g) || edges.set(g, []).get(g);
+    list.push({ id: `e${g}:${list.length}`, sources: [a], targets: [b] });
+    flow[a] = (flow[a] || 0) + 1; flow[b] = (flow[b] || 0) - 1;
+  };
+  input.nets.forEach((ends, ni) => {
     for (const [g, es] of group(ends.filter(e => devOf[e]), e => key(devOf[e]))) {
       es.sort((x, y) => score(x) - score(y) || (x < y ? -1 : 1));
-      for (const o of es.slice(1)) {
-        if (devOf[o] === devOf[es[0]]) continue;
-        const list = edges.get(g) || edges.set(g, []).get(g);
-        list.push({ id: `e${g}:${list.length}`, sources: [es[0]], targets: [o] });
-        flow[es[0]] = (flow[es[0]] || 0) + 1; flow[o] = (flow[o] || 0) - 1;
+      const hub = es[0];
+      for (const [dev, pins] of group(es.slice(1).filter(o => devOf[o] !== devOf[hub]), o => devOf[o].id)) {
+        if (pins.length === 1) { add(g, hub, pins[0]); continue; }
+        const j = `J:${ni}:${dev}`;
+        junctions[j] = { device: devOf[pins[0]], pins };
+        add(g, hub, j);
+        pins.forEach(p => add(g, j, p));
       }
     }
-  return { edges, flow };
+  });
+  return { edges, flow, junctions };
 }
+const junctionNode = id => ({ id, width: 2, height: 2 });
+const junctionsIn = (junctions, test) => Object.keys(junctions).filter(j => test(junctions[j].device)).map(junctionNode);
 
-// ports placed here, in pin order below the name: ELK 0.12's FREE port constraints crash on the SRS cluster
+/* ports placed here (ELK 0.12's FREE port constraints crash on the SRS cluster): inputs left, outputs right, in pin
+   order below the name. A large device keeps a quarter of its pins on each of those sides; the rest go on its top
+   and bottom, labels turned in a band of BAND px, so it's closer to square than a tall column. */
+const BIG = 12, BAND = 56;
 function deviceNode(d, flow) {
   const side = {}, n = { WEST: 0, EAST: 0 };
   for (const x of d.pins) {
@@ -77,14 +91,24 @@ function deviceNode(d, flow) {
     if (f) n[side[x.id] = f > 0 ? "EAST" : "WEST"]++;
   }
   for (const x of d.pins) if (!side[x.id]) n[side[x.id] = n.WEST <= n.EAST ? "WEST" : "EAST"]++;
-  const row = { WEST: 0, EAST: 0 };
-  const label = Math.max(0, ...d.pins.map(x => x.label.length));
-  const width = Math.round(Math.max(110, Math.min(300, d.name.length * CHAR + 16, label * CHAR * 2 + 40)));
+  if (d.pins.length > BIG) {
+    const cap = Math.ceil(d.pins.length / 4);
+    for (const [from, to] of [["WEST", "NORTH"], ["EAST", "SOUTH"]])
+      d.pins.filter(x => side[x.id] === from).slice(cap).forEach(x => { side[x.id] = to; });
+  }
+  const count = s => d.pins.filter(x => side[x.id] === s).length;
+  const rows = Math.max(count("WEST"), count("EAST"), 1), cols = Math.max(count("NORTH"), count("SOUTH"));
+  const label = Math.max(0, ...d.pins.filter(x => side[x.id] === "WEST" || side[x.id] === "EAST").map(x => x.label.length));
+  const width = Math.round(Math.max(110, Math.min(300, d.name.length * CHAR + 16, label * CHAR * 2 + 40), 24 + cols * PIN_GAP));
+  const top = count("NORTH") ? BAND : 0, height = top + HEAD + rows * PIN_GAP + (count("SOUTH") ? BAND : 0);
+  const at = { WEST: 0, EAST: 0, NORTH: 0, SOUTH: 0 };
   const ports = d.pins.map(x => {
-    const s = side[x.id], i = row[s]++;
-    return { id: x.id, width: 4, height: 4, x: s === "WEST" ? -2 : width - 2, y: HEAD + i * PIN_GAP - 2, layoutOptions: { "elk.port.side": s } };
+    const s = side[x.id], i = at[s]++;
+    const [px, py] = s === "WEST" ? [-2, top + HEAD + i * PIN_GAP - 2] : s === "EAST" ? [width - 2, top + HEAD + i * PIN_GAP - 2]
+      : [12 + i * PIN_GAP - 2, s === "NORTH" ? -2 : height - 2];
+    return { id: x.id, width: 4, height: 4, x: px, y: py, layoutOptions: { "elk.port.side": s } };
   });
-  return { id: "D:" + d.id, width, height: HEAD + Math.max(row.WEST, row.EAST, 1) * PIN_GAP, layoutOptions: { "elk.portConstraints": "FIXED_POS" }, ports };
+  return { id: "D:" + d.id, width, height, layoutOptions: { "elk.portConstraints": "FIXED_POS" }, ports };
 }
 
 const LAYERED = {
@@ -94,10 +118,10 @@ const LAYERED = {
   // Brandes-Koepf spreads wide fan-outs (one J/B, sixty fuses) into a column 2x taller than wide
   "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX", "elk.layered.thoroughness": "1",
 };
-const region = (name, devices, flow, edges = []) => ({
+const region = (name, devices, w, edges = []) => ({
   id: "C:" + name, layoutOptions: { ...LAYERED, "elk.padding": "[top=48,left=28,bottom=28,right=28]",
     "elk.separateConnectedComponents": "true", "elk.spacing.componentComponent": "40" },
-  children: devices.map(d => deviceNode(d, flow)), edges,
+  children: [...devices.map(d => deviceNode(d, w.flow)), ...junctionsIn(w.junctions, d => regionOf(d) === name)], edges,
 });
 
 /* map: the whole car as one layered graph. regions: page-title regions as nested boxes in one layered graph, every
@@ -105,21 +129,24 @@ const region = (name, devices, flow, edges = []) => ({
    (~1 s), shown while regions runs. */
 async function elkLayout(input, mode, elk) {
   if (mode === "map") {
-    const { edges, flow } = wiring(input, () => "");
+    const w = wiring(input, () => "");
     const g = await elk.layout({ id: "root", layoutOptions: { ...LAYERED, "elk.padding": "[top=40,left=40,bottom=40,right=40]",
-      "elk.separateConnectedComponents": "true" }, children: input.devices.map(d => deviceNode(d, flow)), edges: edges.get("") || [] });
-    return flatten(g, [{ id: "", x: 0, y: 0, children: g.children }], mode);
+      "elk.separateConnectedComponents": "true" },
+      children: [...input.devices.map(d => deviceNode(d, w.flow)), ...junctionsIn(w.junctions, () => true)], edges: w.edges.get("") || [] });
+    return flatten(g, [{ id: "", x: 0, y: 0, children: g.children }], mode, w.junctions);
   }
   if (mode === "regions") {
-    const { edges, flow } = wiring(input, () => "");
+    const w = wiring(input, () => "");
     const g = await elk.layout({ id: "root", layoutOptions: { ...LAYERED, "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-      "elk.padding": "[top=40,left=40,bottom=40,right=40]", "elk.spacing.nodeNode": "60" },
-      children: [...group(input.devices, regionOf)].map(([c, ds]) => region(c, ds, flow)), edges: edges.get("") || [] });
-    return flatten(g, g.children, mode);
+      "elk.padding": "[top=40,left=40,bottom=40,right=40]", "elk.spacing.nodeNode": "60",
+      // Shared feeds every region: unbounded, they'd all stack in the one column after it
+      "elk.layered.layering.strategy": "COFFMAN_GRAHAM", "elk.layered.layering.coffmanGraham.layerBound": "4" },
+      children: [...group(input.devices, regionOf)].map(([c, ds]) => region(c, ds, w)), edges: w.edges.get("") || [] });
+    return flatten(g, g.children, mode, w.junctions);
   }
-  const { edges, flow } = wiring(input, regionOf);
-  const boxes = await Promise.all([...group(input.devices, regionOf)].map(([c, ds]) => elk.layout(region(c, ds, flow, edges.get(c) || []))));
-  return flatten(pack(boxes), boxes, mode);
+  const w = wiring(input, regionOf);
+  const boxes = await Promise.all([...group(input.devices, regionOf)].map(([c, ds]) => elk.layout(region(c, ds, w, w.edges.get(c) || []))));
+  return flatten(pack(boxes), boxes, mode, w.junctions);
 }
 
 /* skeleton: regions around the shared one, in shelves above and below it */
@@ -153,8 +180,8 @@ function pack(boxes) {
 
 /* absolute coordinates. `size`: the whole graph's {width, height} (and its root edges, routed by ELK across
    regions); `boxes`: regions (an unnamed one for the map), each with its devices and the edges inside it */
-function flatten(size, boxes, mode) {
-  const out = { version: LAYOUT_VERSION, mode, w: size.width, h: size.height, clusters: {}, devices: {}, ports: {}, routes: [] };
+function flatten(size, boxes, mode, junctions) {
+  const out = { version: LAYOUT_VERSION, mode, band: BAND, w: size.width, h: size.height, clusters: {}, devices: {}, ports: {}, routes: [], junctions: {} };
   const round = v => Math.round(v);
   const route = (e, dx, dy) => { for (const s of e.sections || [])
     out.routes.push({ a: e.sources[0], b: e.targets[0], points: [s.startPoint, ...(s.bendPoints || []), s.endPoint].map(q => [round(dx + q.x), round(dy + q.y)]) }); };
@@ -163,6 +190,7 @@ function flatten(size, boxes, mode) {
     if (name) out.clusters[name] = { x: c.x, y: c.y, w: c.width, h: c.height };
     for (const n of c.children) {
       const x = c.x + n.x, y = c.y + n.y;
+      if (junctions[n.id]) { out.junctions[n.id] = { x: round(x + n.width / 2), y: round(y + n.height / 2), pins: junctions[n.id].pins }; continue; }
       out.devices[n.id.slice(2)] = { x, y, w: n.width, h: n.height, cluster: name };
       for (const p of n.ports || [])
         out.ports[p.id] = { x: round(x + p.x + p.width / 2), y: round(y + p.y + p.height / 2), side: p.layoutOptions["elk.port.side"][0] };
