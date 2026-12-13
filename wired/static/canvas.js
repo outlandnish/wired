@@ -265,6 +265,7 @@ const Canvas = (() => {
   return {
     mount, relayout, select, highlight, focus, unfocus, power,
     get focused() { return focused; },
+    get ready() { return !!mainLayout; },
     get systems() { return model ? model.systems : []; },
     get highlighted() { return lit; },
   };

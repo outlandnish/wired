@@ -76,7 +76,7 @@
   .lv { color: #e03131; } .gd { color: var(--sel); }
   .trig { font: 10px var(--mono) !important; padding: 1px 6px !important; }
   .trig.on { background: #e03131 !important; color: #fff !important; border-color: #e03131 !important; }
-  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg { display: inline-flex; flex-shrink: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .seg button { border: 0 !important; border-radius: 0 !important; }
   .seg button.on { background: var(--accent) !important; color: #fff !important; }
   #toolbar select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
@@ -119,6 +119,7 @@
   .cv .pin text { font: 7px var(--mono); fill: var(--ink); pointer-events: none; }
   .cv .pin.on circle { fill: var(--accent); r: 4px; }
   .item[data-lit] .sub, .item[data-bus] .sub { flex-shrink: 0; margin-left: auto; }
+  h2 .onpage { font: 12px -apple-system, BlinkMacSystemFont, sans-serif; margin-left: 8px; }
   #cvTitle { color: var(--muted); }
   #cvLit .chip { display: inline-flex; gap: 4px; align-items: center; padding: 1px 4px 1px 8px; border-radius: 10px;
     background: var(--accent-soft); color: var(--ink); font-size: 12px; }
@@ -767,7 +768,7 @@ function selectPin(nid, stay) {
   // connections that only exist in variants the vehicle options rule out: listed greyed, not dropped
   const rAll = net(nid, true), shown = new Set(r.ends);
   const otherEnds = rAll.ends.filter(e => !shown.has(e) && (G.nodes[e] || {}).kind !== "shield").sort();
-  let h = questionHTML(nid) + `<div class="card"><h2>${pinLabel(nid)}</h2>
+  let h = questionHTML(nid) + `<div class="card"><h2>${pinLabel(nid)} ${onPageLink(nid)}</h2>
     <div class="name">${esc(c ? c.name : "")} ${c ? `<span class="tag">${TYPE_LABEL[c.type]||c.type}</span>` : ""}</div>
     ${smHTML(nid)}
     <div class="kv"><div>wire</div><div>${colorsOf(r.edges).map(chip).join(" ") || "—"}</div>
@@ -840,7 +841,7 @@ function selectComp(id) {
       (nbr[ec.id] ||= { comp: ec, links: [] }).links.push([p, e, colorsOf(r.edges).join("/")]);
     }
   }
-  let h = `<div class="card"><h2>${esc(c.id)}</h2><div class="name">${esc(c.name)} <span class="tag">${TYPE_LABEL[c.type]||c.type}</span></div>
+  let h = `<div class="card"><h2>${esc(c.id)} ${onPageLink(c.id)}</h2><div class="name">${esc(c.name)} <span class="tag">${TYPE_LABEL[c.type]||c.type}</span></div>
     <div class="kv">${c.location ? `<div>location</div><div>${esc(c.location)}</div>` : ""}
     ${whereHTML(c.where)}
     ${c.device && c.device.length > 1 ? `<div>device</div><div><span class="link" data-dev="${esc(c.name)}">${esc(c.name)}</span> · ${c.device.map(d => `<span class="link" data-comp="${esc(d)}">${esc(d)}</span>`).join(", ")}</div>` : ""}
@@ -874,8 +875,28 @@ function bindInsp() {
   $("#insp").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
   $("#insp").querySelectorAll("[data-page]").forEach(e => e.onclick = () => showPage(+e.dataset.page));
   $("#insp").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
+  $("#insp").querySelectorAll("[data-onpage]").forEach(e => e.onclick = () => showOnPage(e.dataset.onpage));
   $("#insp").querySelectorAll("[data-choose]").forEach(b => b.onclick = () => decide(INSP.pin, b.dataset.choose));
   $("#insp").querySelectorAll("[data-undo]").forEach(b => b.onclick = () => decide(b.dataset.undo, null));
+}
+
+/* the source page, scrolled to a pin (or a part's first pin) and marked, the selection highlighted */
+function pinOnPage(id) {
+  const n = G.nodes[id], c = G.components[id];
+  const pin = n && n.kind === "pin" ? id : c ? c.pins.find(p => ((G.nodes[p] || {}).at || []).length) : null;
+  if (!pin) return null;
+  const at = G.nodes[pin].at;
+  return at.find(a => a[0] === cur) || at[0];
+}
+const onPageLink = id => pinOnPage(id) ? `<span class="link onpage" data-onpage="${esc(id)}">show on page</span>` : "";
+function showOnPage(id) {
+  const at = pinOnPage(id);
+  if (!at) return;
+  setMode("page");
+  SILENT = true;
+  try { G.nodes[id] ? selectPin(id) : selectComp(id); } finally { SILENT = false; }
+  showLoc(at[0], at[1], at[2]);
+  $("#scroll").scrollLeft = Math.max(0, at[1] * zoom - $("#scroll").clientWidth / 2);
 }
 
 function segCtl(key, opts, cur) {
@@ -989,11 +1010,46 @@ function setMode(m, fromHistory) {
   else drawOverlay();
   if (leftTab === "systems") renderSystems();
 }
+/* the canvas view in the address bar: ?view=canvas&focus=<pin, device or bus>&fview=power&lit=<system>&state=ON.
+   Focus and highlight changes are pushed, so Back steps back through them; power state changes replace. */
+let restoring = false;
+function canvasUrl() {
+  const q = new URLSearchParams({ view: "canvas" }), f = Canvas.focused;
+  if (f) { q.set("focus", f.seed); if (f.view !== "signal" && !f.isBus) q.set("fview", f.view); }
+  if (Canvas.highlighted) q.set("lit", Canvas.highlighted);
+  if (STATE) q.set("state", STATE);
+  return "?" + q;
+}
+function pushView(replace = false) {
+  if (restoring || mode !== "canvas" || !Canvas.ready) return;
+  const u = canvasUrl();
+  if (u !== location.search) try { history[replace ? "replaceState" : "pushState"]({ canvas: true }, "", u); } catch (e) {}
+}
+async function applyView(q) {
+  restoring = true;
+  try {
+    const st = q.get("state") || null;
+    if (st !== STATE) { STATE = st; SIM = !!st; refreshAll(); if (leftTab === "power") renderPower(); }
+    if ((q.get("lit") || null) !== Canvas.highlighted) highlightSystem(q.get("lit"));
+    const seed = q.get("focus");
+    if (!seed) { Canvas.unfocus(); return; }
+    await Canvas.focus(seed, q.get("fview") || "signal");
+    // the inspector follows (quietly: the canvas is already focused)
+    const one = Object.values(G.components).filter(c => (c.name || c.id) === seed);
+    SILENT = true;
+    try { G.nodes[seed] ? selectPin(seed) : G.components[seed] ? selectComp(seed) : one.length === 1 ? selectComp(one[0].id) : one.length ? selectDevice(seed) : 0; }
+    finally { SILENT = false; }
+  } finally { restoring = false; }
+}
+window.addEventListener("popstate", ev => { if (mode === "canvas" && (!ev.state || ev.state.canvas)) applyView(new URLSearchParams(location.search)); });
+
 let canvasMounted = false;
 const cvModeSaved = () => { try { return localStorage.getItem("wired-canvas-mode") || "regions"; } catch (e) { return "regions"; } };
 function showCanvas() {
   if (canvasMounted) return;
   canvasMounted = true;
+  const asked = new URLSearchParams(location.search);       // a deep link: applied once the canvas is up
+  restoring = true;
   $("#cvMode").value = cvModeSaved();
   Canvas.mount($("#canvas"), G, {
     colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
@@ -1002,6 +1058,7 @@ function showCanvas() {
     onFocus: f => {
       $("#cvFocus").hidden = !f;
       $("#cvMode").disabled = !!f;
+      pushView();
       if (!f) return;
       $("#cvTitle").textContent = f.title;
       $("#cvFocus").querySelectorAll("[data-view]").forEach(b => {
@@ -1009,12 +1066,20 @@ function showCanvas() {
         b.disabled = b.dataset.view === "bus" ? !f.buses.length : f.isBus;
       });
     },
-  }, $("#cvMode").value).then(() => { if (sel) Canvas.select(sel.id); Canvas.power(SIMRES); if (leftTab === "systems") renderSystems(); },
+  }, $("#cvMode").value).then(() => {
+    if (sel) Canvas.select(sel.id);
+    Canvas.power(SIMRES);
+    if (leftTab === "systems") renderSystems();
+    restoring = false;
+    try { history.replaceState({ canvas: true }, "", "?" + asked); } catch (e) {}
+    if (asked.get("focus") || asked.get("lit") || asked.get("state")) applyView(asked);
+  },
     e => { $("#canvas").textContent = "layout failed: " + e.message; });
 }
 function highlightSystem(name) {
-  if (name) Canvas.unfocus();
+  if (name && Canvas.focused) { const was = restoring; restoring = true; Canvas.unfocus(); restoring = was; }   // one history step
   Canvas.highlight(name);
+  pushView();
   $("#cvLit").innerHTML = name ? `<span class="chip">${esc(name)} <button id="cvLitX" title="Clear (Esc)">×</button></span>` : "";
   if (name) $("#cvLitX").onclick = () => highlightSystem(null);
   $("#left").querySelectorAll("[data-lit]").forEach(e => e.classList.toggle("on", e.dataset.lit === name));
@@ -1349,7 +1414,7 @@ function renderPower() {
     const v = b.dataset.pstate;
     SIM = !!v; STATE = v || null;
     try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
-    updateOptsBtn(); refreshAll(); renderPower();
+    updateOptsBtn(); refreshAll(); renderPower(); pushView(true);
   });
   $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
   $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
@@ -1414,7 +1479,7 @@ function selectDevice(name) {
   if (!codes.length) return;
   sel = { id: codes[0], ends: [] }; hlEdges = new Set();
   const pages = [...new Set(codes.flatMap(id => G.components[id].pages))].sort((a, b) => a - b);
-  let h = `<div class="card"><h2>${esc(name)}</h2><div class="name">${codes.map(id => `<span class="link" data-comp="${esc(id)}">${esc(id)}</span>`).join(", ")}</div>
+  let h = `<div class="card"><h2>${esc(name)} ${onPageLink(codes[0])}</h2><div class="name">${codes.map(id => `<span class="link" data-comp="${esc(id)}">${esc(id)}</span>`).join(", ")}</div>
     <div class="kv">${whereHTML(codes.flatMap(id => G.components[id].where || []))}
     <div>pages</div><div>${pages.map(p => `<span class="link" data-page="${p}">${p}</span>`).join(", ")}</div>
     ${(G.buses || []).filter(bs => bs.devices.includes(name)).length ? `<div>buses</div><div>${(G.buses || []).filter(bs => bs.devices.includes(name)).map(bs =>
