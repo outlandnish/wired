@@ -19,6 +19,24 @@ import sys
 from .graphquery import Graph
 
 
+def _progress_line():
+    """A one-line progress bar on stderr when it's a terminal (nothing in logs or pipes)."""
+    if not sys.stderr.isatty():
+        return None
+    import time
+    t0 = time.time()
+
+    def show(frac, label):
+        bar = "#" * int(frac * 30)
+        el = time.time() - t0
+        eta = f", ~{el / frac - el:.0f}s left" if 0.05 < frac < 1 else ""
+        sys.stderr.write(f"\r[{bar:<30}] {frac * 100:3.0f}% {label[:40]:<40}{eta:<14}")
+        if frac >= 1:
+            sys.stderr.write("\n")
+        sys.stderr.flush()
+    return show
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="wired", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -40,6 +58,8 @@ def main(argv=None):
     pr.add_argument("fuse"); pr.add_argument("graph", nargs="?", default="out/graph.json")
     pr.add_argument("--input", action="append", default=[], help='a driver input, e.g. "lights=Head" (repeatable)')
     pr.add_argument("--all-on", action="store_true", help="with everything switched on (lights, wipers, fogs, horn...)")
+    wa = sub.add_parser("webapp", help="the viewer as static files: reads the PDF in the browser, no server")
+    wa.add_argument("out"); wa.add_argument("--vendor", help="a folder with Pyodide and a PyMuPDF wasm wheel to include")
     nw = sub.add_parser("network", help="the buses, who is on them, and the gateways between them")
     nw.add_argument("graph", nargs="?", default="out/graph.json")
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
@@ -48,13 +68,13 @@ def main(argv=None):
 
     if a.cmd == "build":
         from .build import build
-        build(a.pdf, a.out, a.first, a.last, service=a.service)
+        build(a.pdf, a.out, a.first, a.last, service=a.service, progress=_progress_line())
     elif a.cmd == "serve":
         from .build import build
         from .server import serve
         gp = os.path.join(a.out, "graph.json")
         if a.rebuild or not os.path.exists(gp):
-            build(a.pdf, a.out, service=a.service)
+            build(a.pdf, a.out, service=a.service, progress=_progress_line())
         serve(a.pdf, gp, a.port, not a.no_browser)
     elif a.cmd == "query":
         g = Graph(json.load(open(a.graph)))
@@ -83,6 +103,9 @@ def main(argv=None):
             print(f"  {(g['components'].get(cid) or {}).get('name', cid)} ({cid}): {', '.join(sts)}")
         if not r["parts"]:
             print("  nothing, with the switches as they are (try --input lights=Head, wiper=Low...)")
+    elif a.cmd == "webapp":
+        from .webapp import main as wa_main
+        wa_main(a.out, a.vendor)
     elif a.cmd == "network":
         import json
         with open(a.graph) as f:
@@ -96,7 +119,7 @@ def main(argv=None):
                 print(f"  {d}: {', '.join(bs)}")
     elif a.cmd == "servicemanual":
         from .servicemanual import main as sm_main
-        sm_main(a.pdf, a.out)
+        sm_main(a.pdf, a.out, progress=_progress_line())
     elif a.cmd == "diff":
         from .diff import diff
         diff(a.old, a.new, limit=a.n)

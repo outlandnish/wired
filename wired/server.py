@@ -60,7 +60,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/graph.json":
             with open(self.graph_path, "rb") as f:
                 return self._send(f.read(), "application/json", cache=False)
-        if path in ("/d3.min.js", "/sim.js"):
+        if path in ("/d3.min.js", "/sim.js", "/backend.js", "/worker.js"):
             with open(os.path.join(STATIC, path[1:]), "rb") as f:
                 return self._send(f.read(), "text/javascript", cache=path != "/sim.js")
         if path in ("/", "/index.html"):

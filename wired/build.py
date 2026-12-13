@@ -122,16 +122,21 @@ def classify(conn: str, ctype_hint: str) -> str:
 
 
 def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None, log=print, decisions: bool = True,
-          service: str | None = None):
+          service: str | None = None, progress=None):
+    """progress(fraction 0..1, what it's doing): called as it goes (reading the pages is most of the time)."""
     t0 = time.time()
+    step = progress or (lambda frac, label: None)
+    step(0.0, "Opening the manual")
     doc = fitz.open(pdf_path)
     sysmap, circuits_end = systems_by_page(doc)
     last = last or circuits_end - 1
 
     pages, legends = {}, defaultdict(dict)
     from .extract import calibrate_palette
+    step(0.01, "Learning the wire colours")
     calibrate_palette(doc, range(first, last + 1, 3), log)
     for pn in range(first, last + 1):
+        step(0.03 + 0.72 * (pn - first) / max(1, last - first + 1), f"Reading page {pn} of {last}")
         page = doc[pn - 1]
         txt = page.get_text()
         if ": Parts Location" in txt or ": Ground Points" in txt:
@@ -145,6 +150,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     log(f"extracted {len(pages)} circuit pages in {time.time() - t0:.1f}s")
     split_same_name_fuses(pages, log)
 
+    step(0.76, "Joining pages")
     # ---- contract off-page stubs: right edge of page n  <->  left edge of page n+1
     uf = UF()
     stubs = defaultdict(list)
@@ -310,6 +316,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
                 edge["cond"] = cond
             edges.append(edge)
 
+    step(0.80, "Parts, fuses and the power chart")
     # ---- components
     comps = {}
     name_votes = defaultdict(Counter)
@@ -545,6 +552,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
         for code in codes:
             comps[code]["device"] = sorted(codes)
 
+    step(0.84, "Where parts are in the car")
     # ---- where things are in the car (sections F, G): points on the location pictures
     from .locations import parse_locations
     n_loc = Counter()
@@ -606,6 +614,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             put(cid, dict(it, box=bx), "in " + bx)
     log(f"locations: {dict(n_loc)}; {len(places)} named places on overview pictures")
 
+    step(0.87, "Cross-references")
     # ---- arrow references: "-> FAN NO. 2 Relay" resolved to components, and checked against the graph
     def norm(t):
         return re.sub(r"[^a-z0-9]+", " ", t.lower().replace("\u2013", "-")).strip()
@@ -751,6 +760,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     if stats_ref:
         log("arrow references: " + ", ".join(f"{v} {k}" for k, v in stats_ref.items()))
 
+    step(0.90, "Relays, switches and power states")
     # ---- behaviour: relays (coil / contacts) and selector switches (positions)
     beh, passes = {}, {}
     for pn, r in pages.items():
@@ -899,11 +909,13 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     log(f"body ECU rules (assumed, not in the manual): {'; '.join(r['label'] for r in graph['ecu_logic'])}")
     log(f"driver inputs: {', '.join(i['label'] for i in graph['inputs'])}")
     os.makedirs(out_dir, exist_ok=True)
+    step(0.95, "Repair manual data")
     apply_service_manual(graph, pdf_path, log, service)
     if decisions:                  # your answers; tests build without them
         apply_decisions(graph, pdf_path, log)
     else:
         apply_decisions(graph, "", log)
+    step(0.98, "Writing the graph")
     with open(os.path.join(out_dir, "graph.json"), "w") as f:
         json.dump(graph, f, separators=(",", ":"))
     with open(os.path.join(out_dir, "edges.csv"), "w", newline="") as f:
@@ -927,6 +939,7 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
     log(f"graph: {len(comps)} components, {stats['pin']} pins, {len(edges)} edges, "
         f"{stats['splice']} splices, {stats['offpage']} unmatched/joined edge stubs, "
         f"{stats['end']} loose ends  ({time.time() - t0:.1f}s)")
+    step(1.0, "Done")
     return graph
 
 

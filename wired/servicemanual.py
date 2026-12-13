@@ -54,12 +54,17 @@ def _notes(page):
     return notes
 
 
-def extract(pdf_path, log=print):
+def extract(pdf_path, log=print, progress=None):
     doc = fitz.open(pdf_path)
     sections = _section_pages(doc.get_toc(), doc.page_count)
     terms, terminals, n_rows = {}, {}, 0
+    total = sum(last - first + 1 for _, _, first, last in sections) or 1
+    done = 0
     for kind, system, first, last in sections:
         for pno in range(first, last + 1):
+            done += 1
+            if progress:
+                progress(done / total, f"Repair manual: table page {done} of {total}")
             page = doc[pno - 1]
             try:
                 tables = page.find_tables().tables
@@ -117,11 +122,11 @@ def extract(pdf_path, log=print):
     return {"source": pdf_path.rsplit("/", 1)[-1], "terms": terms, "terminals": terminals}
 
 
-def main(pdf, out_path=None, log=print):
+def main(pdf, out_path=None, log=print, progress=None):
     """One manual per run: a mid-generation refresh changes the electronics (the 2017 BRZ), so terminals from
     different years aren't mixed. Pick the manual that matches the car / wiring diagram."""
     import os
-    data = extract(pdf, log)
+    data = extract(pdf, log, progress)
     out_path = out_path or os.path.splitext(pdf)[0] + ".service.json"
     with open(out_path, "w") as f:
         json.dump(data, f, indent=0, ensure_ascii=False)

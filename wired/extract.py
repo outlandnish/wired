@@ -251,16 +251,49 @@ def read_variant_legend(page):
     return {f"*{n}": d.strip() for n, d in re.findall(r"\*\s*(\d+)\s*:\s*([^\n]+)", txt)}
 
 
+def _span_pieces(s, horizontal=True):
+    """A span split where its text has a wide gap: PyMuPDF up to 1.26 (the one built for the browser) joins "11"
+    and "GD1" into one span "11 GD1"; later versions keep them apart. A normal word space stays inside."""
+    chars = s.get("chars")
+    if not chars or not horizontal:
+        if chars:
+            t = "".join(c["c"] for c in chars)
+            return [(t, tuple(s["bbox"]))]
+        return [(s["text"], tuple(s["bbox"]))]
+    pieces, cur = [], []
+    for ch in chars:
+        if ch["c"].isspace():
+            x0, x1 = ch["bbox"][0], ch["bbox"][2]
+            if x1 - x0 > 0.5 * s["size"]:
+                pieces.append(cur); cur = []
+                continue
+        elif cur and not cur[-1]["c"].isspace() and ch["bbox"][0] - cur[-1]["bbox"][2] > 0.5 * s["size"]:
+            pieces.append(cur); cur = []
+        cur.append(ch)
+    pieces.append(cur)
+    pieces = [pc for pc in pieces if "".join(c["c"] for c in pc).strip()]
+    if len(pieces) == 1:
+        return [("".join(c["c"] for c in pieces[0]), tuple(s["bbox"]))]
+    out = []
+    for pc in pieces:
+        t = "".join(c["c"] for c in pc)
+        if not t.strip():
+            continue
+        xs = [c["bbox"] for c in pc if not c["c"].isspace()]
+        out.append((t, (min(b[0] for b in xs), min(b[1] for b in xs), max(b[2] for b in xs), max(b[3] for b in xs))))
+    return out
+
+
 def read_texts(page) -> list[Text]:
     out = []
-    for b in page.get_text("dict")["blocks"]:
+    for b in page.get_text("rawdict")["blocks"]:
         for l in b.get("lines", []):
             for s in l["spans"]:
-                t = s["text"].strip()
-                if not t:
-                    continue
-                out.append(Text(t, tuple(s["bbox"]), bool(s["flags"] & 16) or "Bold" in s["font"],
-                                s["size"], tuple(round(v) for v in l["dir"])))
+                bold = bool(s["flags"] & 16) or "Bold" in s["font"]
+                for t, bb in _span_pieces(s, abs(l["dir"][1]) < 0.01 and l["dir"][0] > 0):
+                    t = t.strip()
+                    if t:
+                        out.append(Text(t, bb, bold, s["size"], tuple(round(v) for v in l["dir"])))
     return out
 
 

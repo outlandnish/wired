@@ -35,3 +35,28 @@ def test_python_runs_the_same_simulation():
          "sources": ["B-1"]}
     r = Sim(g, state="ON").run()
     assert r.live == {"B-1", "F-1", "F-2", "L-1"} and not r.gnd
+
+
+def test_webapp_files(tmp_path):
+    import json
+    from wired.webapp import main
+    main(str(tmp_path), log=lambda *a: None)
+    names = {p.name for p in tmp_path.iterdir()}
+    assert {"index.html", "sim.js", "backend.js", "worker.js", "wired-py.json"} <= names
+    src = json.loads((tmp_path / "wired-py.json").read_text())
+    assert "wired/build.py" in src and "wired/extract.py" in src and "wired/server.py" not in src
+    html = (tmp_path / "index.html").read_text()
+    assert "window.WIRED_CONFIG" in html and 'src="backend.js"' in html
+
+
+def test_text_reads_the_same_across_pymupdf_versions():
+    # PyMuPDF 1.26 (the one built for the browser) joins "11" and "GD1" into one span; it's split again
+    from wired.extract import _span_pieces
+    ch = lambda c, x0, x1: {"c": c, "bbox": (x0, 287.1, x1, 296.2)}
+    span = {"text": "11 GD1", "size": 6.22, "bbox": (65.5, 287.1, 89.1, 296.2),
+            "chars": [ch("1", 65.5, 68.8), ch("1", 68.8, 72.1), ch(" ", 72.1, 76.9), ch("G", 76.9, 81.0),
+                      ch("D", 81.0, 85.0), ch("1", 85.0, 89.1)]}
+    assert [t for t, _ in _span_pieces(span)] == ["11", "GD1"]
+    words = {"text": "Main Body", "size": 6.22, "bbox": (0, 0, 30, 9),
+             "chars": [ch(c, i * 3.0, i * 3.0 + 3.0) for i, c in enumerate("Main Body")]}
+    assert [t for t, _ in _span_pieces(words)] == ["Main Body"]          # a normal word space stays
