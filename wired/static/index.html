@@ -227,16 +227,16 @@
 </head>
 <body>
 <header>
-  <button id="inspToggle" class="icon" title="Show or hide the inspector"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+  <button id="inspToggle" class="icon" title="Inspector"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
   <h1 id="brand">wired<span>·</span></h1>
   <div class="menu" id="search"><input id="q" placeholder="Search parts, pins, fuses…" autocomplete="off"><div class="pop" id="qPop"></div></div>
   <div id="hright">
     <span class="seg" id="viewSeg"><button id="mPage">Page</button><button id="mCanvas" class="on">Graph</button></span>
-    <select id="sysSel" title="Highlight a subsystem (canvas) or go to its pages"></select>
-    <select id="partSel" title="Go to a device, fuse, relay or ground"></select>
-    <div class="menu"><button id="pwrBtn" class="icon" title="Power state and driver inputs (the simulation)"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="pwrTag"></span></button><div class="pop" id="pwrPop"></div></div>
+    <select id="sysSel" title="Systems"></select>
+    <select id="partSel" title="Parts"></select>
+    <div class="menu"><button id="pwrBtn" class="icon" title="Power"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="pwrTag"></span></button><div class="pop" id="pwrPop"></div></div>
     <div class="menu" id="opts"><button id="optsBtn" class="icon" title="Vehicle options"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button><div class="pop" id="optsPanel"></div></div>
-    <div class="menu"><button id="qnBtn" class="icon" title="Questions: where the manual disagrees with itself"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg><span class="badge"></span></button><div class="pop" id="qnPop"></div></div>
+    <div class="menu"><button id="qnBtn" class="icon" title="Questions"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg><span class="badge"></span></button><div class="pop" id="qnPop"></div></div>
   </div>
 </header>
 <main>
@@ -250,7 +250,7 @@
       <button class="icon" id="zout" title="Zoom out"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button><button class="icon" id="zin" title="Zoom in"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6M11 8v6"/></svg></button><button class="icon" id="zfit" title="Fit"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>
   </section>
 </main>
-<div id="modal" hidden><div class="mbox"><button class="mclose" title="Close (Esc)">×</button><div class="mbody"></div></div></div>
+<div id="modal" hidden><div class="mbox"><button class="mclose" title="Close">×</button><div class="mbody"></div></div></div>
 <script src="d3.min.js"></script>
 <script src="sim.js"></script>
 <script src="backend.js"></script>
@@ -423,8 +423,8 @@ function supplyClass() {
 function supplyTag(pid) {
   const n = G.nodes[pid] || {}; if (n.kind !== "pin") return "";
   const s = supplyClass()[pid]; if (!s) return "";
-  return `<span class="sup ${s.cls}" title="${esc(s.cls === "batt" ? "live with the car off (unswitched)" :
-    s.cls === "relay" ? "live only when " + s.relay + " is pulled in" : "switched: live in " + s.label)}">${esc(s.label)}</span>`;
+  return `<span class="sup ${s.cls}" title="${esc(s.cls === "batt" ? "always live" :
+    s.cls === "relay" ? "live via " + s.relay : "live in " + s.label)}">${esc(s.label)}</span>`;
 }
 
 /* ECU pins that switch a relay coil: [{relay, coilPin, otherPin, driver}] */
@@ -466,10 +466,10 @@ function renderOpts() {
   const feats = G.features || {};
   let h = `
     ${Backend.mode === "browser" ? `<div class="h">This manual</div><div class="file"><span title="${esc(G.source || "")}">${esc(G.source || "")}</span>
-      <button id="reread" class="nav icon" title="Read again, with your colour answers applied"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></button>
-      ${Backend.hasService ? `<button id="svcDl" class="nav icon" title="Download the repair manual's .service.json (open it next time instead of the PDF)"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg></button>` : ""}
-      <button id="another" class="nav icon" title="Close manual: forget it, its repair manual data, colour answers and options"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>` : ""}
-    <div class="h with">Options <button id="carSave" class="nav" title="Save these as your car's options: the build and wired validate use them">Save as my car</button></div>`;
+      <button id="reread" class="nav icon" title="Read again"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></button>
+      ${Backend.hasService ? `<button id="svcDl" class="nav icon" title="Download .service.json"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg></button>` : ""}
+      <button id="another" class="nav icon" title="Close manual"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>` : ""}
+    <div class="h with">Options <button id="carSave" class="nav" title="Save as my car">Save as my car</button></div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
     const [y, n] = f === "Automatic transmission (A/T)" ? ["A/T", "M/T"] : ["with", "without"];
@@ -808,7 +808,7 @@ function selectPin(nid, stay) {
     const tag = esc(variantsOf([...rAll.edges].filter(ei => !edgeOK(ei)))) || "other variant";
     for (const e of otherEnds) {
       const ec = comp(e);
-      h += `<tr class="click dim" data-pin="${esc(e)}" title="hidden by vehicle options"><td class="code">${pinLabel(e)}</td><td>${endHTML(e, ec, G.nodes[e] || {})} <span class="sub">${tag} only</span></td></tr>`;
+      h += `<tr class="click dim" data-pin="${esc(e)}" title="Not on your car"><td class="code">${pinLabel(e)}</td><td>${endHTML(e, ec, G.nodes[e] || {})} <span class="sub">${tag} only</span></td></tr>`;
     }
   }
   h += "</table>";
@@ -1124,7 +1124,7 @@ function renderCrumbs() {
   const f = Canvas.focused;
   const views = !f ? "" : `<span class="seg">${["signal", "power"].map(v => `<button data-view="${v}" class="${f.view === v ? "on" : ""}" ${
       f.isGroup || (v === "power" && !f.feeds) ? "disabled" : ""}>${v[0].toUpperCase() + v.slice(1)}</button>`).join("")}${
-    f.buses.length > 1 && !f.isGroup ? `<select data-bus title="Show one of its buses"><option value="">Bus…</option>${f.buses.map(b => `<option>${esc(b)}</option>`).join("")}</select>`
+    f.buses.length > 1 && !f.isGroup ? `<select data-bus title="Bus"><option value="">Bus…</option>${f.buses.map(b => `<option>${esc(b)}</option>`).join("")}</select>`
       : `<button data-view="bus" class="${f.view === "bus" ? "on" : ""}" ${!f.buses.length || (f.isGroup && f.view !== "bus") ? "disabled" : ""}>Bus</button>`}</span>`;
   $("#crumbs").innerHTML = `<span class="here" title="${esc(f ? f.title : "All systems")}">${esc(f ? f.title : "All systems")}</span>${views}`;
   $("#crumbs").querySelectorAll("[data-view]").forEach(b => b.onclick = () => Canvas.focus(f.seed, b.dataset.view));
@@ -1346,9 +1346,8 @@ Backend.init().then(g => {
   for (const [nid, n] of Object.entries(G.nodes)) for (const [p] of n.at) (pageNodes[p] ||= new Set()).add(nid);
   for (const p in pageNodes) pageNodes[p] = [...pageNodes[p]];
   pages = Object.keys(G.pages).map(Number).sort((a, b) => a - b);
-  const pins = Object.values(G.nodes).filter(n => n.kind === "pin").length;
   $("#brand").onclick = home;
-  $("#brand").title = `Systems overview · ${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
+  $("#brand").title = "Systems overview";
   if (STATE) { SIM = true; runSim(); }
   fillSystems(); fillParts(); renderPower(); renderQuestions(); updateOptsBtn();
   const want = new URLSearchParams(location.search);

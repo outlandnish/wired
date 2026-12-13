@@ -146,7 +146,7 @@ const Backend = (() => {
             <label class="pick">Choose file…<input type="file" id="stSm" accept="application/pdf,application/json,.json" hidden></label><span class="smfile"></span>
             <div class="smpdf" hidden>
               <label class="check"><input type="checkbox" id="stSave" checked> Also download <code>.service.json</code></label>
-              <button class="pick" id="stMake" title="Read only the repair manual and download its .service.json; the wiring diagram isn't needed">Make <code>.service.json</code> only</button>
+              <button class="pick" id="stMake">Make <code>.service.json</code> only</button>
             </div></details>
           <button class="go" id="stGo" disabled>Read it</button>
         </div>
