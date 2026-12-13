@@ -117,7 +117,10 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
   - Clicking a pin or device opens a **focused view** of just the devices and wires behind it: **Signal**
     (its nets, followed once through switches and relays), **Power** (the feed from the battery through fuses
     and relays) or **Bus** (CAN, LIN…); a choice with nothing to show is greyed out. Devices show only the pins
-    involved. **← Whole car** or Esc goes back to the overview.
+    involved. A floating bar at the top left shows what's in view and the Signal / Power / Bus choice (a list
+    when the part is on several buses). At the bottom right: back / forward (the browser's history, so every view
+    you open is a step), zoom and fit; in page view the same spot has the page arrows and zoom. Esc goes back to
+    the overview.
   - With a power state set live pins are red, grounded ones blue, live wires tinted, and devices
     with no feed dimmed.
   - **show on page** in the inspector opens the source drawing at that pin, marked.
@@ -164,9 +167,10 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
     **ECU outputs → relays** lists the ECU pins that switch a relay coil (STA, STAR, SSHUT, FAN1/2, IG1D, IG2D,
     ACCD, HRLY…); any device pin can also be driven high or low by hand from its inspector.
   - **Driver inputs** and **body ECU rules**: see below.
-- The header holds search (results drop down; Enter opens the first), **Systems**, **Parts**, and three icons:
-  power (state buttons, driver inputs, what's live; the state shows beside it), questions (count badge) and
-  vehicle options (count badge). The inspector on the right folds away (**Inspector ⟩**).
+- One header bar: search (results drop down; Enter opens the first), the **Page / Graph** toggle, **Systems**,
+  **Parts**, and icons for power (state buttons, driver inputs, time since the sim started; the state shows
+  beside it), questions (count badge; a question opens as a dialog), vehicle options (count badge). The inspector button,
+  before the logo, opens the inspector on the left.
   Use `←`/`→` to change page and `/` to search.
 - Deep links: the graph keeps its view in the address bar (`?focus=A33-1&fview=power&state=ON`), so links share
   a view and Back steps back through it; `?page=302` (or `?view=page`) opens a page, and `?comp=RELAY:HORN` /

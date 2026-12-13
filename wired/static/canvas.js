@@ -204,7 +204,8 @@ const Canvas = (() => {
   function setHover(nets) { hoverNets = nets || new Set(); schedule(); }
 
   return {
-    mount, select, focus, unfocus, power, options: setOptions,
+    mount, select, focus, unfocus, power, options: setOptions, fit,
+    zoomBy: f => svg.transition().duration(200).call(zoom.scaleBy, f),
     get focused() { return focused; },
     get ready() { return !!overview; },
     get systems() { return model ? model.systems : []; },

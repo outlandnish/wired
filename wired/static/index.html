@@ -28,22 +28,25 @@
   #q { width: 100%; height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px;
     background: var(--bg); color: var(--ink); font: inherit; }
   #hright { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-  #hright select, .menu > button { font: inherit; height: 28px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+  #hright select, .menu > button, #inspToggle { font: inherit; height: 28px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
     border-radius: 6px; padding: 0 8px; cursor: pointer; max-width: 200px; }
   .menu > button.active { border-color: var(--accent); color: var(--accent); }
   #pstate button { font: inherit; font-size: 12px; height: 26px; padding: 0 9px; border: 0; background: var(--bg); color: var(--ink); cursor: pointer; }
-  .menu > button.icon { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 32px; justify-content: center; padding: 0 7px; }
+  #viewSeg button { font: inherit; height: 26px; padding: 0 10px; border: 0; background: var(--bg); color: var(--ink); cursor: pointer; }
+  .menu > button.icon, #inspToggle { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 32px; justify-content: center; padding: 0 7px; }
   .icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .icon .badge:empty, #pwrTag:empty { display: none; }
   .icon .badge { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px;
     background: var(--accent); color: #fff; font-size: 10px; line-height: 16px; }
   #pwrTag { font-size: 11px; font-weight: 600; }
-  main { display: grid; grid-template-columns: 1fr 380px; height: calc(100% - 48px); }
-  main.noinsp { grid-template-columns: 1fr 0; }
-  main.noinsp #right { display: none; }
+  main { display: grid; grid-template-columns: 380px 1fr; height: calc(100% - 48px); }
+  main.noinsp { grid-template-columns: 0 1fr; }
+  main.noinsp #side { display: none; }
+  #side { grid-column: 1; } #center { grid-column: 2; }      /* with the inspector hidden the graph keeps column 2 */
   aside, section { overflow: auto; }
   aside { background: var(--panel); }
-  #right { border-left: 1px solid var(--line); }
+  #side { border-right: 1px solid var(--line); }
+  #inspToggle.on { border-color: var(--accent); color: var(--accent); }
   .h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
     padding: 12px 14px 6px; }
   .pt td { padding: 3px 6px; }
@@ -65,17 +68,21 @@
     border-radius: 4px; cursor: pointer; background: var(--panel); color: var(--ink); }
   .pg:hover, .pg.on { border-color: var(--accent); color: var(--accent); }
   #center { position: relative; display: flex; flex-direction: column; }
-  #toolbar { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line);
-    background: var(--panel); }
-  #toolbar button { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
-    border-radius: 5px; padding: 3px 9px; cursor: pointer; }
-  #toolbar button:hover { border-color: var(--accent); }
-  #ptitle { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
-  #toolbar > * { flex-shrink: 0; white-space: nowrap; }
-  #toolbar > #ptitle, #toolbar > #cvFocus { flex-shrink: 1; min-width: 0; }
-  #cvFocus { display: inline-flex; align-items: center; gap: 8px; overflow: hidden; }
-  #cvFocus[hidden] { display: none; }
-  #cvTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .float { position: absolute; z-index: 5; display: flex; align-items: center; gap: 6px; padding: 4px 6px; max-width: calc(100% - 24px);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.08); font-size: 13px; }
+  .float[hidden], .float:empty { display: none; }
+  /* the same size as the header's controls */
+  .float button, .float select { font: inherit; height: 28px; min-width: 28px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    border-radius: 6px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
+  .float .seg button { height: 26px; min-width: 0; padding: 0 10px; }
+  .float button:hover:not(:disabled) { border-color: var(--accent); }
+  .float button:disabled { opacity: .4; cursor: default; }
+  #crumbs, #pageInfo { left: 12px; top: 12px; }
+  #viewBar { right: 12px; bottom: 12px; }
+  .nav2[hidden] { display: none; }
+  .nav2 { display: inline-flex; gap: 6px; padding-right: 6px; border-right: 1px solid var(--line); }
+  #crumbs .here { font-weight: 600; padding: 0 4px; white-space: nowrap; max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+  #ptitle { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60vw; }
   #scroll { flex: 1; overflow: auto; }
   #page { position: relative; margin: 16px auto; background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.12); }
   #page img, #page svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -94,8 +101,6 @@
   .seg button { border: 0 !important; border-radius: 0 !important; }
   .seg button.on { background: var(--accent) !important; color: #fff !important; }
   .seg button:disabled { color: var(--muted) !important; opacity: .45; cursor: default; }
-  #toolbar select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
-    border-radius: 5px; padding: 2px 4px; }
   #canvas { flex: 1; position: relative; overflow: hidden; display: none; }
   #canvas.on { display: block; }
   .cv { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
@@ -129,8 +134,13 @@
   .cv .pin.on circle { fill: var(--accent); r: 4px; }
   .item[data-lit] .sub, .item[data-bus] .sub { flex-shrink: 0; margin-left: auto; }
   h2 .onpage { font: 12px -apple-system, BlinkMacSystemFont, sans-serif; }
-  #cvTitle { color: var(--muted); }
-  .cvstatus { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: var(--muted); pointer-events: none; }
+  #modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.35); }
+  #modal[hidden] { display: none; }
+  #modal .mbox { position: relative; width: min(460px, 92vw); max-height: 80vh; overflow: auto; padding: 14px 4px 8px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+  #modal h3 { margin: 0 14px 4px; font-size: 15px; }
+  #modal .mclose { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: var(--muted); font-size: 20px; cursor: pointer; }
+  .cvstatus { position: absolute; left: 12px; bottom: 10px; font-size: 11px; color: var(--muted); pointer-events: none; }
   .sw-out { fill: none; stroke: var(--ink); stroke-opacity: .55; stroke-width: 5.2; }
   .sw-in { fill: none; stroke-width: 3.2; }
   .gnd line { stroke: var(--ink); stroke-width: 1.4; }
@@ -141,7 +151,6 @@
   #qPop { left: 0; right: auto; width: 420px; }
   .pop .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
   .pop .row select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
-  #inspToggle { margin-left: auto; }
   .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
   .seg2 { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; margin: 4px 0 6px; }
   .seg2 button { font: 11px var(--mono); border: 0; background: var(--bg); color: var(--ink); padding: 2px 7px; cursor: pointer; }
@@ -205,9 +214,11 @@
 </head>
 <body>
 <header>
+  <button id="inspToggle" class="icon" title="Show or hide the inspector"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
   <h1 id="brand">wired<span>·</span></h1>
   <div class="menu" id="search"><input id="q" placeholder="Search parts, pins, fuses…" autocomplete="off"><div class="pop" id="qPop"></div></div>
   <div id="hright">
+    <span class="seg" id="viewSeg"><button id="mPage">Page</button><button id="mCanvas" class="on">Graph</button></span>
     <select id="sysSel" title="Highlight a subsystem (canvas) or go to its pages"></select>
     <select id="partSel" title="Go to a device, fuse, relay or ground"></select>
     <div class="menu"><button id="pwrBtn" class="icon" title="Power state and driver inputs (the simulation)"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="pwrTag"></span></button><div class="pop" id="pwrPop"></div></div>
@@ -216,23 +227,17 @@
   </div>
 </header>
 <main>
+  <aside id="side"><div id="insp"><div class="empty">Click a pin or search.</div></div></aside>
   <section id="center">
-    <div id="toolbar">
-      <span class="seg"><button id="mPage">Page</button><button id="mCanvas" class="on">Graph</button></span>
-      <button id="prev">‹</button><button id="next">›</button>
-      <span class="code" id="pno"></span>
-      <span id="cvFocus" hidden><button id="cvBack" title="Back to the whole car (Esc)">← Whole car</button>
-        <span class="seg"><button data-view="signal">Signal</button><button data-view="power">Power</button><button data-view="bus">Bus</button></span>
-        <span id="cvTitle"></span></span>
-      <span id="pageTools"><button id="zout">−</button> <button id="zin">+</button></span>
-      <span id="ptitle"></span>
-      <button id="inspToggle" title="Show or hide the inspector">Inspector ⟩</button>
-    </div>
     <div id="scroll"><div id="page"><img id="img" alt=""><svg id="ov"></svg></div></div>
     <div id="canvas"></div>
+    <div class="float" id="crumbs"></div>
+    <div class="float" id="pageInfo"><span class="code" id="pno"></span><span id="ptitle"></span></div>
+    <div class="float" id="viewBar"><span class="nav2" id="histNav"><button data-hist="-1" title="Back">‹</button><button data-hist="1" title="Forward">›</button></span><span class="nav2" id="pageNav"><button id="prev" title="Previous page">‹</button><button id="next" title="Next page">›</button></span>
+      <button id="zout" title="Zoom out">−</button><button id="zin" title="Zoom in">+</button><button id="zfit" title="Fit">⤢</button></div>
   </section>
-  <aside id="right"><div id="insp"><div class="empty">Click a pin or search.</div></div></aside>
 </main>
+<div id="modal" hidden><div class="mbox"><button class="mclose" title="Close (Esc)">×</button><div class="mbody"></div></div></div>
 <script src="d3.min.js"></script>
 <script src="sim.js"></script>
 <script src="backend.js"></script>
@@ -661,6 +666,27 @@ function questionHTML(nid) {
     <div class="qrow"><button class="nav" data-choose="both">both are real</button>
       <span class="sub">two wires on this ${q.joint ? "joint" : "pin"}, or a bridge</span></div></div>`;
 }
+/* the inspector's pointer to a pin's colour question; the question itself is a modal */
+function questionLine(nid) {
+  const q = conflictOf(nid), d = (G.decided_pins || {})[nid];
+  if (!q && !d) return "";
+  return `<div class="card q"><span class="link" data-question="${esc(nid)}">${q ? "Open question: which wire colour is right?"
+    : `Wire colour: you chose ${d === "both" ? "both are real" : esc(d)}`}</span></div>`;
+}
+function openQuestion(nid) {
+  const body = questionHTML(nid);
+  if (!body) return;
+  $("#modal .mbody").innerHTML = `<h3><span class="code">${pinLabel(nid)}</span> <span class="sub">${esc(compName(nid))}</span></h3>` + body;
+  $("#modal").hidden = false;
+  const m = $("#modal .mbody");
+  m.querySelectorAll("[data-choose]").forEach(b => b.onclick = () => { closeModal(); decide(nid, b.dataset.choose); });
+  m.querySelectorAll("[data-undo]").forEach(b => b.onclick = () => { closeModal(); decide(nid, null); });
+  m.querySelectorAll("[data-page]").forEach(e => e.onclick = () => { closeModal(); setMode("page"); showPage(+e.dataset.page); });
+}
+function closeModal() { $("#modal").hidden = true; }
+$("#modal").onclick = e => { if (e.target.id === "modal" || e.target.closest(".mclose")) closeModal(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) { e.stopImmediatePropagation(); closeModal(); } }, true);
+
 async function decide(nid, choice) {
   const q = conflictOf(nid);
   const body = { kind: "colour", pin: nid, choice, colours: q ? Object.keys(q.colours) : [], pages: q ? q.colours : {} };
@@ -722,7 +748,7 @@ function renderQuestions() {
   if (done.length) h += `<details><summary>Answered <span class="sub">(${done.length})</span></summary>${done.map(([p, c]) =>
     `<div class="item" data-pin="${esc(p)}"><span class="code">${pinLabel(p)}</span><span class="sub">${c === "both" ? "both are real" : chip(c)}</span></div>`).join("")}</details>`;
   pop.innerHTML = h;
-  pop.querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
+  pop.querySelectorAll("[data-pin]").forEach(e => e.onclick = () => { pop.classList.remove("on"); selectPin(e.dataset.pin); openQuestion(e.dataset.pin); });
 }
 
 function selectPin(nid, stay) {
@@ -736,7 +762,7 @@ function selectPin(nid, stay) {
   // connections that only exist in variants the vehicle options rule out: listed greyed, not dropped
   const rAll = net(nid, true), shown = new Set(r.ends);
   const otherEnds = rAll.ends.filter(e => !shown.has(e) && (G.nodes[e] || {}).kind !== "shield").sort();
-  let h = questionHTML(nid) + `<div class="card"><h2>${pinLabel(nid)} ${onPageLink(nid)}</h2>
+  let h = questionLine(nid) + `<div class="card"><h2>${pinLabel(nid)} ${onPageLink(nid)}</h2>
     <div class="name">${esc(c ? c.name : "")} ${c ? `<span class="tag">${TYPE_LABEL[c.type]||c.type}</span>` : ""}</div>
     ${smHTML(nid)}
     <div class="kv"><div>wire</div><div>${colorsOf(r.edges).map(chip).join(" ") || "—"}</div>
@@ -844,8 +870,7 @@ function bindInsp() {
   $("#insp").querySelectorAll("[data-page]").forEach(e => e.onclick = () => showPage(+e.dataset.page));
   $("#insp").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
   $("#insp").querySelectorAll("[data-onpage]").forEach(e => e.onclick = () => showOnPage(e.dataset.onpage));
-  $("#insp").querySelectorAll("[data-choose]").forEach(b => b.onclick = () => decide(INSP.pin, b.dataset.choose));
-  $("#insp").querySelectorAll("[data-undo]").forEach(b => b.onclick = () => decide(b.dataset.undo, null));
+  $("#insp").querySelectorAll("[data-question]").forEach(e => e.onclick = () => openQuestion(e.dataset.question));
 }
 
 /* the source page, scrolled to a pin (or a part's first pin) and marked, the selection highlighted */
@@ -936,9 +961,9 @@ function setMode(m) {
   for (const [b, v] of [["#mPage", "page"], ["#mCanvas", "canvas"]]) $(b).classList.toggle("on", m === v);
   $("#scroll").style.display = m === "page" ? "" : "none";
   $("#canvas").classList.toggle("on", m === "canvas");
-  for (const id of ["#prev", "#next", "#pno", "#ptitle"]) $(id).style.display = m === "page" ? "" : "none";
-  for (const id of ["#cvFocus"]) $(id).style.display = m === "canvas" ? "" : "none";
-  $("#pageTools").style.display = m === "page" ? "" : "none";
+  $("#pageInfo").hidden = $("#pageNav").hidden = m !== "page";
+  $("#histNav").hidden = m !== "canvas";
+  $("#crumbs").hidden = $("#zfit").hidden = m !== "canvas";
   if (m === "canvas") {
     showCanvas();
     if (Canvas.ready && pageSel) Canvas.focus(pageSel);
@@ -1002,12 +1027,12 @@ for (const [btn, [pop, draw]] of Object.entries(MENUS)) $("#" + btn).onclick = e
   document.querySelectorAll(".pop.on").forEach(x => x.classList.remove("on"));
   if (open) { $("#" + pop).classList.add("on"); draw(); }
 };
-document.addEventListener("click", e => { if (!e.target.closest(".menu")) document.querySelectorAll(".pop.on").forEach(x => x.classList.remove("on")); });
+document.addEventListener("pointerdown", e => { if (!e.target.closest(".menu")) document.querySelectorAll(".pop.on").forEach(x => x.classList.remove("on")); }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".pop.on").forEach(x => x.classList.remove("on")); });
 /* the inspector (right panel) folds away; remembered in this browser */
 function setInspector(show) {
   $("main").classList.toggle("noinsp", !show);
-  $("#inspToggle").textContent = show ? "Inspector ⟩" : "⟨ Inspector";
+  $("#inspToggle").classList.toggle("on", show);
 }
 $("#inspToggle").onclick = () => setInspector($("main").classList.contains("noinsp"));
 setInspector(false);                             // starts hidden
@@ -1054,19 +1079,9 @@ function showCanvas() {
     colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
     onDevice: d => !d ? Canvas.select(null) : d.connectors.length === 1 && !d.inside.length ? selectComp(d.connectors[0]) : selectDevice(d.name),
     onPin: selectPin,
-    onFocus: f => {
-      $("#cvFocus").hidden = !f;
-      pushView();
-      syncSystems();
-      if (!f) return;
-      $("#cvTitle").textContent = f.title;
-      $("#cvFocus").querySelectorAll("[data-view]").forEach(b => {
-        b.classList.toggle("on", b.dataset.view === f.view);
-        // shown, but off where there's nothing to show: a system or bus has no signal or feed of its own
-        b.disabled = (f.isGroup && b.dataset.view !== f.view) || (b.dataset.view === "bus" && !f.buses.length) || (b.dataset.view === "power" && !f.feeds);
-      });
-    },
+    onFocus: () => { pushView(); syncSystems(); renderCrumbs(); },
   }, OPT).then(() => {
+    renderCrumbs();
     Canvas.power(SIMRES);
     fillSystems();
     restoring = false;
@@ -1077,11 +1092,19 @@ function showCanvas() {
   },
     e => { $("#canvas").textContent = "layout failed: " + e.message; });
 }
-$("#cvBack").onclick = () => Canvas.unfocus();
-$("#cvFocus").querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
+/* the graph's floating bar: what's in view, and how it's viewed: Signal, Power,
+   Bus (a choice when it's on several buses), greyed out where there's nothing to show */
+function renderCrumbs() {
   const f = Canvas.focused;
-  if (f) Canvas.focus(f.seed, b.dataset.view);
-});
+  const views = !f ? "" : `<span class="seg">${["signal", "power"].map(v => `<button data-view="${v}" class="${f.view === v ? "on" : ""}" ${
+      f.isGroup || (v === "power" && !f.feeds) ? "disabled" : ""}>${v[0].toUpperCase() + v.slice(1)}</button>`).join("")}${
+    f.buses.length > 1 && !f.isGroup ? `<select data-bus title="Show one of its buses"><option value="">Bus…</option>${f.buses.map(b => `<option>${esc(b)}</option>`).join("")}</select>`
+      : `<button data-view="bus" class="${f.view === "bus" ? "on" : ""}" ${!f.buses.length || (f.isGroup && f.view !== "bus") ? "disabled" : ""}>Bus</button>`}</span>`;
+  $("#crumbs").innerHTML = `<span class="here" title="${esc(f ? f.title : "All systems")}">${esc(f ? f.title : "All systems")}</span>${views}`;
+  $("#crumbs").querySelectorAll("[data-view]").forEach(b => b.onclick = () => Canvas.focus(f.seed, b.dataset.view));
+  const bs = $("#crumbs [data-bus]");
+  if (bs) bs.onchange = () => bs.value && Canvas.focus(bs.value, "bus");
+}
 $("#mPage").onclick = () => setMode("page");
 $("#mCanvas").onclick = () => setMode("canvas");
 
@@ -1118,8 +1141,7 @@ function renderPower() {
   pop.innerHTML = `<div class="h">Power state</div><div class="card"><span class="seg" id="pstate">${STATES.map(([v, l]) =>
       `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</span></div>` +
     (inputsHTML() || "") +
-    `<div class="card sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.<div id="clock"></div></div>
-    <div id="powerLive"></div>`;
+    `<div class="card sub" id="clock"></div><div id="powerLive"></div>`;
   pop.querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => setState(b.dataset.pstate || null));
   pop.querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => setInput(sl.dataset.in, sl.value));
   if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); renderPower(); };
@@ -1128,7 +1150,7 @@ function renderPower() {
 function renderPowerLive() {
   const box = $("#powerLive");
   if (!box) return;
-  $("#clock").innerHTML = SIM && hasTiming() ? `<div class="sub" title="Blinking, lock pulses, the defogger timer and courtesy light delay follow this clock (assumed timings)">clock ${simNow().toFixed(1)} s since ${CLOCK.events.length ? "the first change" : "start"} · <span class="link" id="clockReset">restart</span></div>` : "";
+  $("#clock").innerHTML = SIM ? `${simNow().toFixed(0)} s since sim start · <span class="link" id="clockReset">restart</span>` : "";
   if ($("#clockReset")) $("#clockReset").onclick = restartClock;
   const open = new Map([...box.querySelectorAll("details[data-k]")].map(d => [d.dataset.k, d.open]));
   let h = "";
@@ -1274,8 +1296,10 @@ $("#q").addEventListener("keydown", e => {
 });
 $("#prev").onclick = () => { const i = pages.indexOf(cur); if (i > 0) showPage(pages[i - 1]); };
 $("#next").onclick = () => { const i = pages.indexOf(cur); if (i < pages.length - 1) showPage(pages[i + 1]); };
-$("#zin").onclick = () => { zoom = Math.min(zoom * 1.2, 4); showPage(cur, true); };
-$("#zout").onclick = () => { zoom = Math.max(zoom / 1.2, .6); showPage(cur, true); };
+$("#zin").onclick = () => { if (mode === "canvas") return Canvas.zoomBy(1.3); zoom = Math.min(zoom * 1.2, 4); showPage(cur, true); };
+$("#zout").onclick = () => { if (mode === "canvas") return Canvas.zoomBy(1 / 1.3); zoom = Math.max(zoom / 1.2, .6); showPage(cur, true); };
+$("#zfit").onclick = () => Canvas.fit();
+$("#histNav").querySelectorAll("[data-hist]").forEach(b => b.onclick = () => history.go(+b.dataset.hist));
 document.addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT") return;
   if (mode === "page" && (e.key === "ArrowLeft" || e.key === "[")) $("#prev").click();
