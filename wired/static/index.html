@@ -147,6 +147,17 @@
   #credit a { color: var(--ink); text-decoration: none; font-weight: 600; }
   #credit a:hover { color: var(--accent); }
   #credit a.src { font-weight: 400; color: var(--muted); }
+  #modal .about { padding: 10px 22px 8px; text-align: center; }
+  #modal .about svg { border-radius: 12px; }
+  #modal .about .brand { font-size: 22px; font-weight: 700; letter-spacing: .02em; margin-top: 6px; }
+  #modal .about .brand span { color: var(--accent); }
+  #modal .about .tagline { color: var(--muted); margin: 0 0 12px; }
+  #modal .about p { margin: 0 0 10px; line-height: 1.5; }
+  #modal .about .warn { font-size: 12px; color: var(--muted); }
+  #modal .about dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 14px 0 6px; text-align: left; font-size: 12px; }
+  #modal .about dt { color: var(--muted); }
+  #modal .about dd { margin: 0; }
+  #modal .about a { color: var(--sel); }
   .cvstatus { position: absolute; left: 12px; bottom: 10px; font-size: 11px; color: var(--muted); pointer-events: none; }
   .sw-out { fill: none; stroke: var(--ink); stroke-opacity: .55; stroke-width: 5.2; }
   .sw-in { fill: none; stroke-width: 3.2; }
@@ -279,8 +290,43 @@
       <button class="icon" id="zout" title="Zoom out"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button><button class="icon" id="zin" title="Zoom in"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6M11 8v6"/></svg></button><button class="icon" id="zfit" title="Fit"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>
   </section>
 </main>
-<div id="credit">an <a href="https://outlandnish.com" target="_blank" rel="noopener">outlandnish</a> project · <a class="src" href="https://github.com/outlandnish/wired" target="_blank" rel="noopener">source (AGPL)</a></div>
+<div id="credit">an <a href="https://outlandnish.com" target="_blank" rel="noopener">outlandnish</a> project · <a class="src" href="#about" id="aboutLink">about</a></div>
 <div id="modal" hidden><div class="mbox"><button class="mclose" title="Close">×</button><div class="mbody"></div></div></div>
+<script>
+/* the dialog's closing, and the about box: here, before the rest, so they work on the start screen too */
+const ABOUT = `<div class="about"><svg viewBox="0 0 512 512" width="56" height="56">
+  <rect width="512" height="512" rx="112" fill="#1d1d1b"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="28">
+    <rect x="96" y="150" width="96" height="212" rx="18" stroke="#ecebe7"/>
+    <rect x="320" y="150" width="96" height="212" rx="18" stroke="#ecebe7"/>
+    <path d="M192 206 H256 V306 H320" stroke="#ff7a3d"/>
+    <path d="M192 306 H232" stroke="#6b6a66"/>
+    <path d="M280 206 H320" stroke="#6b6a66"/>
+  </g>
+  <circle cx="192" cy="206" r="20" fill="#ff7a3d"/>
+  <circle cx="320" cy="306" r="20" fill="#ff7a3d"/>
+</svg>
+  <div class="brand">wired<span>·</span></div>
+  <p class="tagline">a car wiring diagram inspector</p>
+  <p>Turns a vehicle wiring diagram PDF into one connected graph: click any pin, connector, fuse, relay or ground
+    and see where it goes, across every page. Your PDF is read on your own device; nothing is uploaded.</p>
+  <p class="warn">A rapid prototype, tested only with Subaru BRZ / Toyota 86 diagrams. Check anything that matters
+    against the manual.</p>
+  <dl>
+    <dt>by</dt><dd><a href="https://outlandnish.com" target="_blank" rel="noopener">outlandnish</a></dd>
+    <dt>source</dt><dd><a href="https://github.com/outlandnish/wired" target="_blank" rel="noopener">github.com/outlandnish/wired</a> · AGPL-3.0</dd>
+    <dt>built with</dt><dd>PyMuPDF, Pyodide, elkjs, d3 and mini-racer
+      (<a href="https://github.com/outlandnish/wired/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">notices</a>)</dd>
+  </dl></div>`;
+function closeModal() { document.getElementById("modal").hidden = true; }
+document.getElementById("modal").onclick = e => { if (e.target.id === "modal" || e.target.closest(".mclose")) closeModal(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !document.getElementById("modal").hidden) { e.stopImmediatePropagation(); closeModal(); } }, true);
+document.getElementById("aboutLink").onclick = e => {
+  e.preventDefault();
+  document.querySelector("#modal .mbody").innerHTML = ABOUT;
+  document.getElementById("modal").hidden = false;
+};
+</script>
 <script src="d3.min.js"></script>
 <script src="sim.js"></script>
 <script src="backend.js"></script>
@@ -730,9 +776,6 @@ function openQuestion(nid) {
   m.querySelectorAll("[data-undo]").forEach(b => b.onclick = () => { closeModal(); decide(nid, null); });
   m.querySelectorAll("[data-page]").forEach(e => e.onclick = () => { closeModal(); setMode("page"); showPage(+e.dataset.page); });
 }
-function closeModal() { $("#modal").hidden = true; }
-$("#modal").onclick = e => { if (e.target.id === "modal" || e.target.closest(".mclose")) closeModal(); };
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) { e.stopImmediatePropagation(); closeModal(); } }, true);
 
 async function decide(nid, choice) {
   const q = conflictOf(nid);
