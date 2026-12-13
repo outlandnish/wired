@@ -11,6 +11,8 @@
   wired servicemanual sm.pdf [-o out.json]  one service manual's ECU terminal tables + abbreviations
   wired diff old.json new.json              pins that gained / lost connections between two builds
   wired mcp [out/graph.json]                serve the car to Claude Desktop / Claude Code (MCP over stdio)
+  wired merge base.pdf swap.pdf -o out/mycar  one car from two manuals: body from one, engine bay from the other
+  wired boundary out/mycar/graph.json       where the swapped harness meets the body: what doesn't line up
 """
 import argparse
 import json
@@ -65,6 +67,11 @@ def main(argv=None):
                     "site: downloaded (no folder given) or copied from a folder")
     nw = sub.add_parser("network", help="the buses, who is on them, and the gateways between them")
     nw.add_argument("graph", nargs="?", default="out/graph.json")
+    mg = sub.add_parser("merge", help="one car from two manuals: the body from BASE, the engine bay from SWAP")
+    mg.add_argument("base"); mg.add_argument("swap"); mg.add_argument("-o", "--out", default="out/merged")
+    mg.add_argument("--harness", default="A,B,C,L,d", help="harness letters that come from SWAP (default: the engine bay)")
+    bd = sub.add_parser("boundary", help="a merged car's harness boundary: what doesn't line up")
+    bd.add_argument("graph", nargs="?", default="out/merged/graph.json"); bd.add_argument("--all", action="store_true")
     mc = sub.add_parser("mcp", help="answer questions about the car from Claude Desktop / Claude Code (MCP, stdio)")
     mc.add_argument("graph", nargs="?", default="out/graph.json")
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
@@ -122,6 +129,12 @@ def main(argv=None):
             print("gateways (units on more than one bus):")
             for d, bs in gw.items():
                 print(f"  {d}: {', '.join(bs)}")
+    elif a.cmd == "merge":
+        from .merge import main as merge_main
+        merge_main(a.base, a.swap, a.out, a.harness)
+    elif a.cmd == "boundary":
+        from .merge import print_boundary
+        print_boundary(a.graph, a.all)
     elif a.cmd == "mcp":
         from .mcp import main as mcp_main
         sys.exit(mcp_main(a.graph))

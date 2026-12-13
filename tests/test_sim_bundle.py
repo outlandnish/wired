@@ -71,6 +71,10 @@ def test_mcp_server_answers(tmp_path):
     import sys
     if not shutil.which("node") or not os.path.exists(os.path.join(SIM, "node_modules", "@modelcontextprotocol")):
         pytest.skip("node / sim's dev dependencies not installed (cd sim && npm install)")
+    from wired.mcp import ensure_built, find_node
+    err = ensure_built(find_node())
+    if err:                                # e.g. sim/node_modules installed for another OS
+        pytest.skip(f"can't build the server here: {err}")
     g = {"source": "t.pdf", "nodes": {
             "B-1": {"id": "B-1", "kind": "pin", "connector": "B", "pin": "1", "ctype": "part", "at": [[1, 0, 0]]},
             "F-1": {"id": "F-1", "kind": "pin", "connector": "FUSE:X", "pin": "1", "ctype": "fuse", "at": [[1, 0, 0]]},

@@ -15,13 +15,14 @@ let car: Car;
 try { car = new Car(JSON.parse(readFileSync(path, "utf8"))); }
 catch (e) { process.stderr.write(`wired mcp: can't read the graph at ${path} (${(e as Error).message}); build it with: python -m wired build <pdf>\n`); process.exit(1); }
 
+const MERGED = (car.G as any).merge ? ` This car is merged from two manuals: the body from ${(car.G as any).merge.base}, the engine bay (harnesses ${(car.G as any).merge.harnesses.join(", ")}) from ${(car.G as any).merge.swap}; pages 1000 and up are the engine bay manual's (1052 is its page 52). known_issues lists where the two don't line up; mention it when a question crosses between them.` : "";
 const INSTRUCTIONS = `Tools for one car's wiring, read from its electrical wiring diagram (${car.G.source || "the manual"}, ${car.G.publication || ""}) and repair manual, plus a DC simulation of it.
 
 Answer from these tools, not from general knowledge of the car: the graph is this car's wiring, with the owner's vehicle options. Start with find when you have a name rather than an id. Pins are written CONNECTOR-PIN (A23-1, the ECM is A33..A36); fuses FUSE:<name>, relays RELAY:<name>.
 
 Say where facts come from: "wiring diagram" (drawn), "repair manual" (its pin tables and test values), "assumed" (body ECU and flasher rules added where the manuals are silent; treat as likely, not certain). Give pin ids and page numbers so the owner can check the drawing.
 
-The simulation is DC only: live (battery voltage) / grounded / no power. It doesn't model sensor voltages, bus traffic or PWM; use the repair manual's test values for those.`;
+The simulation is DC only: live (battery voltage) / grounded / no power. It doesn't model sensor voltages, bus traffic or PWM; use the repair manual's test values for those.${MERGED}`;
 
 const server = new McpServer({ name: "wired", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
@@ -99,7 +100,7 @@ server.registerTool("scenario_help", {
 
 server.registerTool("known_issues", {
   title: "Known issues", annotations: ro,
-  description: "Where the model is uncertain: names that differ between the wiring diagram and the repair manual, colour conflicts not yet answered, and the assumed body ECU rules.",
+  description: "Where the model is uncertain: names that differ between the wiring diagram and the repair manual, colour conflicts not yet answered, the assumed body ECU rules, and for a car merged from two manuals (an engine swap), every pin where the swapped harness meets the body and doesn't line up.",
 }, async () => reply(car.known_issues()));
 
 server.connect(new StdioServerTransport()).then(() => process.stderr.write(`wired mcp: serving ${path}\n`));

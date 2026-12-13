@@ -27,17 +27,30 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    swap_pdf = None            # a merged car (wired merge): the engine bay's manual, its pages numbered +1000
+    _swap_doc = None
+
     @classmethod
     def doc(cls):
         if cls._doc is None:
             cls._doc = fitz.open(cls.pdf_path)
         return cls._doc
 
+    @classmethod
+    def page_of(cls, pno):
+        """(document, page index) for a page number of the graph"""
+        if pno >= 1000 and cls.swap_pdf:
+            if cls._swap_doc is None:
+                cls._swap_doc = fitz.open(cls.swap_pdf)
+            return cls._swap_doc, pno - 1000 - 1
+        return cls.doc(), pno - 1
+
     @staticmethod
     @functools.lru_cache(maxsize=96)
     def render(pdf_path, pno, zoom):
         with Handler._lock:
-            page = Handler.doc()[pno - 1]
+            d, i = Handler.page_of(pno)
+            page = d[i]
             return page.get_pixmap(matrix=fitz.Matrix(zoom, zoom)).tobytes("png")
 
     def _send(self, body: bytes, ctype: str, cache=True):
@@ -54,7 +67,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         m = re.fullmatch(r"/page/(\d+)\.png", path)
         if m:
             pno = int(m.group(1))
-            if not 1 <= pno <= self.doc().page_count:
+            d, i = self.page_of(pno)
+            if not 0 <= i < d.page_count:
                 return self.send_error(404)
             return self._send(self.render(self.pdf_path, pno, 2.0), "image/png")
         if path == "/graph.json":
@@ -116,6 +130,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def serve(pdf_path: str, graph_path: str, port: int = 8765, open_browser: bool = True):
     Handler.pdf_path = os.path.abspath(pdf_path)
     Handler.graph_path = os.path.abspath(graph_path)
+    try:
+        with open(graph_path) as f:
+            swap = ((json.load(f).get("merge") or {}).get("manuals") or {}).get("1000")
+        Handler.swap_pdf = os.path.abspath(swap) if swap and os.path.exists(swap) else None
+    except (OSError, ValueError):
+        pass
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
     url = f"http://127.0.0.1:{port}/"
     print(f"Wiring inspector running at {url}  (Ctrl+C to stop)")

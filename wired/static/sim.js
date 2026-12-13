@@ -841,7 +841,16 @@ var WiredSim = (() => {
       };
     }
     known_issues() {
+      const m = this.G.merge;
       return {
+        ...m ? {
+          harness_boundary: {
+            about: `this car is ${m.base_publication || m.base} with the engine bay (harnesses ${m.harnesses.join(", ")}) from ${m.swap_publication || m.swap}; these are the pins where the swapped harness meets the body and doesn't line up`,
+            pins: m.boundary.filter((r) => r.issue),
+            colours_only: m.boundary.filter((r) => !r.issue).map((r) => ({ pin: r.pin, colours: r.colours })),
+            engine_bay_parts_the_body_car_had_that_the_swap_doesnt: m.parts.dropped_from_base
+          }
+        } : {},
         name_differences: (this.G.name_differences || []).map(([pin, wd, rm]) => ({ pin, wiring_diagram: wd, repair_manual: rm })),
         open_colour_questions: (this.G.conflicts || []).map((q) => ({ pin: q.pin, colours: q.colors || q.colours, pages: q.pages })),
         assumed_rules: (this.G.ecu_logic || []).filter((r) => r.source === "assumed").map((r) => ({ rule: r.label, unit: r.unit, timing: r.timing }))
@@ -853,6 +862,13 @@ var WiredSim = (() => {
         manual: this.G.source,
         publication: this.G.publication,
         built: this.G.built,
+        ...this.G.merge ? { merged: {
+          body_from: this.G.merge.base,
+          engine_bay_from: this.G.merge.swap,
+          harnesses_swapped: this.G.merge.harnesses,
+          pages: `pages ${this.G.merge.page_offset} and up are the engine bay manual's (page 1052 is its page 52)`,
+          boundary_pins_to_check: this.G.merge.boundary.filter((r) => r.issue).length
+        } } : {},
         counts: { parts: Object.keys(this.G.components).length, pins, wire_segments: this.G.edges.length, pages: Object.keys(this.G.pages).length },
         your_car: this.car,
         systems: this.systems().map((s) => s.system)
