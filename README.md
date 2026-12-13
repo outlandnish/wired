@@ -474,6 +474,20 @@ tests/           regression tests on hand-checked BRZ pages
 manuals/         your PDFs (git-ignored)
 ```
 
+## Development
+
+Most tests need the BRZ manual, so run the full suite locally before pushing:
+
+```
+wired build manuals/BRZ-wiring.pdf
+uv run --extra dev pytest
+cd sim && npm run build && npm run check      # after editing sim/src: commit wired/static/sim.js too
+```
+
+CI (`.github/workflows/ci.yml`) runs only what works without a manual: the type check, a check that the committed
+`sim.js` matches `sim/src`, and the tests that don't need a BRZ build. Netlify (`netlify.toml`) deploys the webapp
+from `main`.
+
 ## License
 
 AGPL-3.0-or-later (see [LICENSE](LICENSE)), as required by PyMuPDF. Bundled and vendored components keep their own
