@@ -50,6 +50,13 @@ def test_webapp_files(tmp_path):
     assert "wired/build.py" in src and "wired/extract.py" in src and "wired/server.py" not in src
     html = (tmp_path / "index.html").read_text()
     assert "window.WIRED_CONFIG" in html and 'src="backend.js"' in html
+    # PWA: manifest with installable icons, a service worker precaching every file
+    m = json.loads((tmp_path / "manifest.webmanifest").read_text())
+    assert m["display"] == "standalone" and {"192x192", "512x512"} <= {i["sizes"] for i in m["icons"]}
+    assert all((tmp_path / i["src"]).exists() for i in m["icons"])
+    assert 'rel="manifest"' in html and 'serviceWorker.register("sw.js")' in html
+    sw = (tmp_path / "sw.js").read_text()
+    assert "__VERSION__" not in sw and '"index.html"' in sw and '"icons/icon-512.png"' in sw and '"sw.js"' not in sw
 
 
 def test_text_reads_the_same_across_pymupdf_versions():

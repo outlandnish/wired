@@ -31,6 +31,7 @@ var WiredSim = (() => {
     inputOverrides: () => inputOverrides,
     layoutDevice: () => layoutDevice,
     layoutInput: () => layoutInput,
+    liveNets: () => liveNets,
     model: () => model,
     pinLabel: () => pinLabel,
     protects: () => protects,
@@ -1238,13 +1239,13 @@ var WiredSim = (() => {
   }
 
   // src/focus.ts
-  function focusInput(m, car2, seed, view, hops = 1) {
+  function focusInput(m, car2, seed, view, hops = 1, options = {}) {
     const devOf = {}, netsOf = {}, byId = {};
     for (const d of m.devices) {
       byId[d.id] = d;
       for (const x of d.pins) devOf[x.id] = d.id;
     }
-    const nets = m.nets.filter((n) => n.ends.length > 1).map((n) => n.ends);
+    const nets = liveNets(m, car2.G, options).filter((ends) => ends.length > 1);
     nets.forEach((ends, i) => ends.forEach((p) => (netsOf[p] = netsOf[p] || []).push(i)));
     const isDevice = !!byId[seed], seedPins = isDevice ? byId[seed].pins.map((x) => x.id) : devOf[seed] ? [seed] : [];
     const buses = (car2.G.buses || []).filter((b) => (b.pins || []).some((p) => seedPins.includes(p)) || b.name === seed).map((b) => b.name);
@@ -1267,7 +1268,9 @@ var WiredSim = (() => {
       const bus = (car2.G.buses || []).find((b) => b.name === seed) || (car2.G.buses || []).find((b) => buses.includes(b.name));
       if (bus) {
         const on = new Set([...bus.pins, ...bus.odd || []].filter((p) => devOf[p]));
-        on.forEach((p) => pins.add(p));
+        on.forEach((p) => {
+          if (netsOf[p]) pins.add(p);
+        });
         on.forEach((p) => (netsOf[p] || []).forEach((i) => take(i, (q) => on.has(q))));
         title = `${bus.name} \xB7 ${(bus.lines || []).join(" / ")} \xB7 ${bus.devices.length} devices`;
       }
@@ -1331,10 +1334,10 @@ var WiredSim = (() => {
     const on = {};
     for (const d of m.devices) for (const x of d.pins) on[x.id] = new Set(x.systems.map((s) => boxOf[s]).filter(Boolean));
     const count = {};
-    for (const n of m.nets) {
-      if (n.ends.length < 2 || n.ends.length > OVERVIEW_ENDS || n.ends.some((e) => (G.nodes[e] || {}).kind === "ground")) continue;
+    for (const ends of liveNets(m, G, options)) {
+      if (ends.length < 2 || ends.length > OVERVIEW_ENDS || ends.some((e) => (G.nodes[e] || {}).kind === "ground")) continue;
       const pairs = /* @__PURE__ */ new Set();
-      for (const p of n.ends) for (const q of n.ends) {
+      for (const p of ends) for (const q of ends) {
         if (p >= q) continue;
         const A = on[p] || /* @__PURE__ */ new Set(), B = on[q] || /* @__PURE__ */ new Set();
         for (const a of A) if (!B.has(a)) {
@@ -1351,7 +1354,34 @@ var WiredSim = (() => {
     }) };
   }
   function systemApplies(G, s, options) {
-    return s.pages.some((p) => ((G.pages[p] || {}).cond || []).every(([f, v]) => !(f in options) || options[f] === v));
+    return s.pages.some((p) => fits((G.pages[p] || {}).cond, options));
+  }
+  var fits = (cond, options) => (cond || []).every(([f, v]) => !(f in options) || options[f] === v);
+  function liveNets(m, G, options) {
+    const E = G.edges, devOf = {};
+    for (const d of m.devices) for (const x of d.pins) devOf[x.id] = d.id;
+    const tally = {};
+    E.forEach((e) => {
+      for (const d of uniq([devOf[e.a], devOf[e.b]].filter(Boolean))) {
+        const t = tally[d] || (tally[d] = { all: 0, marked: 0, out: 0 });
+        t.all++;
+        if (e.cond && e.cond.length) {
+          t.marked++;
+          if (!fits(e.cond, options)) t.out++;
+        }
+      }
+    });
+    const gone = (p) => {
+      const t = tally[devOf[p]];
+      return !!t && t.out > 0 && t.out === t.marked && 2 * t.marked >= t.all;
+    };
+    return m.nets.map((n) => {
+      const out = n.edges.filter((i) => !fits(E[i].cond, options));
+      if (out.length === n.edges.length && out.length) return [];
+      const live = new Set(n.edges.filter((i) => fits(E[i].cond, options)).flatMap((i) => [E[i].a, E[i].b]));
+      const dead = new Set(out.flatMap((i) => [E[i].a, E[i].b]).filter((v) => !live.has(v)));
+      return n.ends.filter((p) => !dead.has(p) && !gone(p));
+    });
   }
   return __toCommonJS(index_exports);
 })();

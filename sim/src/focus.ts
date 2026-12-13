@@ -12,10 +12,10 @@ export interface Focus {
   feeds: boolean;                    // the seed has a feed from the battery (a power view has something to show)
 }
 
-export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusView, hops = 1): Focus {
+export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusView, hops = 1, options: Dict<boolean> = {}): Focus {
   const devOf: Dict<string> = {}, netsOf: Dict<number[]> = {}, byId: Dict<any> = {};
   for (const d of m.devices) { byId[d.id] = d; for (const x of d.pins) devOf[x.id] = d.id; }
-  const nets = m.nets.filter(n => n.ends.length > 1).map(n => n.ends);
+  const nets = liveNets(m, car.G, options).filter(ends => ends.length > 1);
   nets.forEach((ends, i) => ends.forEach(p => (netsOf[p] = netsOf[p] || []).push(i)));
   const isDevice = !!byId[seed], seedPins: string[] = isDevice ? byId[seed].pins.map((x: any) => x.id) : devOf[seed] ? [seed] : [];
   const buses = (car.G.buses || []).filter((b: any) => (b.pins || []).some((p: string) => seedPins.includes(p)) || b.name === seed).map((b: any) => b.name);
@@ -40,7 +40,7 @@ export function focusInput(m: CanvasModel, car: Car, seed: string, view: FocusVi
     const bus = (car.G.buses || []).find((b: any) => b.name === seed) || (car.G.buses || []).find((b: any) => buses.includes(b.name));
     if (bus) {
       const on = new Set<string>([...bus.pins, ...(bus.odd || [])].filter((p: string) => devOf[p]));
-      on.forEach(p => pins.add(p));
+      on.forEach(p => { if (netsOf[p]) pins.add(p); });
       on.forEach(p => (netsOf[p] || []).forEach(i => take(i, q => on.has(q))));
       title = `${bus.name} · ${(bus.lines || []).join(" / ")} · ${bus.devices.length} devices`;
     }
@@ -101,11 +101,11 @@ export function systemsOverview(m: CanvasModel, G: any, options: Dict<boolean>):
   const on: Dict<Set<string>> = {};
   for (const d of m.devices) for (const x of d.pins) on[x.id] = new Set(x.systems.map(s => boxOf[s]).filter(Boolean));
   const count: Dict<number> = {};
-  for (const n of m.nets) {
-    if (n.ends.length < 2 || n.ends.length > OVERVIEW_ENDS || n.ends.some(e => (G.nodes[e] || {}).kind === "ground")) continue;
+  for (const ends of liveNets(m, G, options)) {
+    if (ends.length < 2 || ends.length > OVERVIEW_ENDS || ends.some(e => (G.nodes[e] || {}).kind === "ground")) continue;
     const pairs = new Set<string>();
     // a wire from a pin drawn in one system to a pin drawn in another
-    for (const p of n.ends) for (const q of n.ends) {
+    for (const p of ends) for (const q of ends) {
       if (p >= q) continue;
       const A = on[p] || new Set(), B = on[q] || new Set();
       for (const a of A) if (!B.has(a)) for (const b of B) if (!A.has(b)) pairs.add([a, b].sort().join("\u0000"));
@@ -118,5 +118,31 @@ export function systemsOverview(m: CanvasModel, G: any, options: Dict<boolean>):
 /* a system applies to a car when one of its pages does: the wiring diagram marks pages drawn for one variant
    (page.cond, e.g. [["Automatic A/C", false]] for "Air Conditioning (Manual A/C)"); an option not chosen matches */
 export function systemApplies(G: any, s: CanvasSystem, options: Dict<boolean>): boolean {
-  return s.pages.some(p => ((G.pages[p] || {}).cond || []).every(([f, v]: [string, boolean]) => !(f in options) || options[f] === v));
+  return s.pages.some(p => fits((G.pages[p] || {}).cond, options));
+}
+
+const fits = (cond: [string, boolean][] | undefined, options: Dict<boolean>) => (cond || []).every(([f, v]) => !(f in options) || options[f] === v);
+
+/* each net's ends over only the wires that fit the car. The diagram marks wires drawn for one variant (the TCM's for
+   A/T); an end goes when every wire of the net reaching it is ruled out. A device goes when its marked wires are all
+   ruled out and are at least half its wires (the TCM's CAN wires aren't marked). Aligned with m.nets. */
+export function liveNets(m: CanvasModel, G: any, options: Dict<boolean>): string[][] {
+  const E = G.edges, devOf: Dict<string> = {};
+  for (const d of m.devices) for (const x of d.pins) devOf[x.id] = d.id;
+  const tally: Dict<{ all: number; marked: number; out: number }> = {};
+  E.forEach((e: any) => {
+    for (const d of uniq([devOf[e.a], devOf[e.b]].filter(Boolean))) {
+      const t = tally[d] ||= { all: 0, marked: 0, out: 0 };
+      t.all++;
+      if (e.cond && e.cond.length) { t.marked++; if (!fits(e.cond, options)) t.out++; }
+    }
+  });
+  const gone = (p: string) => { const t = tally[devOf[p]]; return !!t && t.out > 0 && t.out === t.marked && 2 * t.marked >= t.all; };
+  return m.nets.map(n => {
+    const out = n.edges.filter(i => !fits(E[i].cond, options));
+    if (out.length === n.edges.length && out.length) return [];
+    const live = new Set(n.edges.filter(i => fits(E[i].cond, options)).flatMap(i => [E[i].a, E[i].b]));
+    const dead = new Set(out.flatMap(i => [E[i].a, E[i].b]).filter(v => !live.has(v)));
+    return n.ends.filter(p => !dead.has(p) && !gone(p));
+  });
 }

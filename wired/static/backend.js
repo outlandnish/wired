@@ -108,7 +108,7 @@ const Backend = (() => {
     steps = ["Starting Python in the browser", "Loading the PDF reader", ...(repair ? ["Reading the repair manual"] : []), ...(diagram ? ["Reading the wiring diagram"] : [])];
     box.innerHTML = `<div class="steps"></div><div class="bar"><div></div></div><div class="lbl"></div>
       <details><summary>Details</summary><pre></pre></details>`;
-    runEl = box; logEl = box.querySelector("pre");
+    runEl = box; logEl = box.querySelector("pre"); delete box.dataset.at;
     showProgress({ stage: "", frac: 0, label: steps[0] });
   }
   /* {stage, frac 0..1, label} from the worker */
@@ -116,7 +116,10 @@ const Backend = (() => {
     if (!runEl) return;
     const at = steps.indexOf(m.label) >= 0 ? steps.indexOf(m.label)
       : steps.indexOf(m.stage === "repair manual" ? "Reading the repair manual" : "Reading the wiring diagram");
-    runEl.querySelector(".steps").innerHTML = steps.map((t, i) => `<div class="${i < at ? "done" : i === at ? "now" : "todo"}"><span class="mark"></span>${t}</div>`).join("");
+    if (runEl.dataset.at !== String(at)) {         // a redraw restarts the spinner
+      runEl.dataset.at = at;
+      runEl.querySelector(".steps").innerHTML = steps.map((t, i) => `<div class="${i < at ? "done" : i === at ? "now" : "todo"}"><span class="mark"></span>${t}</div>`).join("");
+    }
     const inStep = steps.includes(m.label);
     runEl.querySelector(".bar div").style.width = inStep ? "0" : (m.frac * 100).toFixed(1) + "%";
     runEl.querySelector(".lbl").textContent = inStep ? "" : `${m.label} · ${Math.round(m.frac * 100)}%`;
@@ -273,6 +276,11 @@ const Backend = (() => {
     /* browser mode: the repair manual's .service.json read with this manual, if any */
     downloadService() { if (current && current.service) download(serviceName(current.name), current.service); },
     get hasService() { return !!(current && current.service); },
-    async openAnother() { await idbPut("manual", null); location.reload(); },
+    /* start afresh: the stored manual and everything chosen for it */
+    async closeManual() {
+      await idbPut("manual", null);
+      for (const k of ["wired-decisions", "wired-opts", "wired-inputs", "wired-ovr"]) localStorage.removeItem(k);
+      location.href = location.pathname;
+    },
   };
 })();

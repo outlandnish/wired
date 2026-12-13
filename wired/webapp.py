@@ -7,11 +7,15 @@ registry (into ~/.cache/wired/vendor) and copied into the site, so it needs noth
 copies them from DIR instead (pyodide.js, pyodide.asm.js, pyodide.asm.wasm, python_stdlib.zip, pyodide-lock.json
 and a pymupdf-*-pyodide_*.whl, e.g. from `npm install pyodide@0.27.7 pymupdf-node`).
 
+It's a progressive web app: installable, and after the first visit (and first read, for Pyodide from jsDelivr) it
+works offline; the manual itself is kept in the browser (IndexedDB).
+
 PyMuPDF is AGPL-licensed: a site that serves it should publish its source (this repository).
 """
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -48,10 +52,42 @@ def fetch_vendor(log=print):
     return cache
 
 
+MANIFEST = {
+    "name": "wired", "short_name": "wired", "description": "a car wiring diagram inspector",
+    "start_url": "./", "scope": "./", "display": "standalone", "background_color": "#f6f5f2", "theme_color": "#ffffff",
+    "icons": [{"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+              {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+              {"src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+              {"src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+}
+HEAD = """<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1f1f1d" media="(prefers-color-scheme: dark)">"""
+
+
+def write_sw(out):
+    """sw.js precaches every file of the site; its version is their hash, so a rebuilt site replaces the cache"""
+    files = sorted(os.path.relpath(os.path.join(d, f), out).replace(os.sep, "/")
+                   for d, _, fs in os.walk(out) for f in fs if f != "sw.js")
+    h = hashlib.sha256()
+    for f in files:
+        with open(os.path.join(out, f), "rb") as fh:
+            h.update(f.encode() + fh.read())
+    with open(os.path.join(STATIC, "sw.js")) as fh:
+        sw = fh.read().replace("__VERSION__", h.hexdigest()[:12]).replace("__SHELL__", json.dumps(["./", *files]))
+    with open(os.path.join(out, "sw.js"), "w") as fh:
+        fh.write(sw)
+
+
 def main(out, vendor=None, log=print):
     os.makedirs(out, exist_ok=True)
     for f in ("sim.js", "backend.js", "worker.js", "layout.worker.js", "elk.bundled.js", "canvas.js", "d3.min.js"):
         shutil.copy(os.path.join(STATIC, f), os.path.join(out, f))
+    shutil.copytree(os.path.join(STATIC, "icons"), os.path.join(out, "icons"), dirs_exist_ok=True)
+    with open(os.path.join(out, "manifest.webmanifest"), "w") as fh:
+        json.dump(MANIFEST, fh, indent=1)
     # the Python package, for the worker to load into Pyodide
     src = {}
     for f in sorted(glob.glob(os.path.join(HERE, "*.py"))):
@@ -81,8 +117,13 @@ def main(out, vendor=None, log=print):
     with open(os.path.join(STATIC, "index.html")) as fh:
         html = fh.read()
     html = html.replace('<script src="sim.js"></script>',
-                        f'<script>window.WIRED_CONFIG = {json.dumps(cfg)};</script>\n<script src="sim.js"></script>', 1)
+                        f'<script>window.WIRED_CONFIG = {json.dumps(cfg)};\n'
+                        'if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");</script>\n'
+                        '<script src="sim.js"></script>', 1)
+    html = html.replace('<meta name="viewport" content="width=device-width, initial-scale=1">',
+                        '<meta name="viewport" content="width=device-width, initial-scale=1">\n' + HEAD, 1)
     with open(os.path.join(out, "index.html"), "w") as fh:
         fh.write(html)
+    write_sw(out)
     log(f"wrote the web app to {out}/ ({len(src)} Python files{', Pyodide and PyMuPDF included' if vendor else ', Pyodide and PyMuPDF from jsDelivr'})")
     log(f"try it: python -m http.server -d {out} 8000, then open http://127.0.0.1:8000")

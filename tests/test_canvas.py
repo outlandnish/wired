@@ -302,3 +302,21 @@ def test_brz_systems_follow_options(brz):
     assert "Starting (w/ Smart Entry & Start System)" in auto and "Starting (w/o Smart Entry & Start System)" not in auto
     assert "Starting (w/o Smart Entry & Start System)" in manual and "Smart Entry & Start System" not in manual
     assert {"Horn", "Headlight"} <= auto & manual & shown({})
+
+
+def test_brz_variant_wires_follow_options(brz):
+    # the TCM's wires are drawn for A/T only: an M/T car's views and overview leave it out
+    import json
+    from wired.sim import _Engine
+    g, _ = brz
+    e = _Engine.of(g)
+
+    def devices(seed, view, options):
+        with e._lock:
+            return {d["id"] for d in json.loads(e.ctx.eval(
+                "JSON.stringify(WiredSim.focusInput(WiredSim.canvasModel(M.G), WiredSim.car(M.G), " + json.dumps(seed) + ", "
+                + json.dumps(view) + ", 1, " + json.dumps(options) + ").input.devices)"))}
+    tcm = lambda ds: any("Transmission Control" in d for d in ds)
+    for seed, view in [("CAN", "bus"), ("Engine Control", "system")]:
+        assert tcm(devices(seed, view, {"Automatic transmission (A/T)": True})), seed
+        assert not tcm(devices(seed, view, {"Automatic transmission (A/T)": False})), seed

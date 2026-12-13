@@ -7,7 +7,7 @@ const Canvas = (() => {
   const MARGIN = 200, FIT_PAD = 48;
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, car, svg, scene, zoom, badge;
-  let overview = null, overviewKey = "", focused = null, layout = null;
+  let overview = null, overviewKey = "", focused = null, layout = null, opts = {};
   let sim = null;                                 // a simulation result: {live, gnd} (pin id sets), or null
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null;
   let devPins = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
@@ -44,7 +44,9 @@ const Canvas = (() => {
   /* the overview: one box per system (sized by its devices), laid out by force; redone when the options change
      which systems apply */
   async function setOptions(options) {
-    const o = WiredSim.systemsOverview(model, graph, options || {});
+    opts = options || {};
+    if (focused) focus(focused.seed, focused.isGroup ? undefined : focused.view);   // wires for another variant go
+    const o = WiredSim.systemsOverview(model, graph, opts);
     const key = o.boxes.map(b => b.id).join("|");
     if (key === overviewKey) return;
     overviewKey = key;
@@ -72,7 +74,7 @@ const Canvas = (() => {
     const group = (graph.buses || []).some(b => b.name === seed) ? "bus" : systemOf[seed] ? "system" : null;
     const isGroup = !!group;
     const id = isGroup || pinIds.has(seed) ? seed : deviceOf[seed] || deviceOf[(graph.nodes[seed] || {}).connector] || seed;
-    const f = WiredSim.focusInput(model, car, id, group || view);
+    const f = WiredSim.focusInput(model, car, id, group || view, 1, opts);
     if (!f.input.devices.length) return;
     const r = await Backend.layout(f.input, "focus");
     focused = { seed: id, view: f.view, title: f.title, buses: f.buses, feeds: f.feeds, isGroup };

@@ -22,7 +22,7 @@
     font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
   header { height: 48px; display: flex; align-items: center; gap: 14px; padding: 0 14px;
     border-bottom: 1px solid var(--line); background: var(--panel); }
-  header h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+  header h1 { font-size: 15px; margin: 0; letter-spacing: .02em; cursor: pointer; }
   header h1 span { color: var(--accent); }
   #search { flex: 1 1 200px; max-width: 360px; }
   #q { width: 100%; height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px;
@@ -33,6 +33,7 @@
   .menu > button.active { border-color: var(--accent); color: var(--accent); }
   #pstate button { font: inherit; font-size: 12px; height: 26px; padding: 0 9px; border: 0; background: var(--bg); color: var(--ink); cursor: pointer; }
   #viewSeg button { font: inherit; height: 26px; padding: 0 10px; border: 0; background: var(--bg); color: var(--ink); cursor: pointer; }
+  .menu[hidden] { display: none; }
   .menu > button.icon, #inspToggle { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 32px; justify-content: center; padding: 0 7px; }
   .icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   .icon .badge:empty, #pwrTag:empty { display: none; }
@@ -74,6 +75,7 @@
   /* the same size as the header's controls */
   .float button, .float select { font: inherit; height: 28px; min-width: 28px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
     border-radius: 6px; padding: 0 8px; cursor: pointer; white-space: nowrap; }
+  .float button.icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; padding: 0; }
   .float .seg button { height: 26px; min-width: 0; padding: 0 10px; }
   .float button:hover:not(:disabled) { border-color: var(--accent); }
   .float button:disabled { opacity: .4; cursor: default; }
@@ -150,7 +152,16 @@
   .pop.on { display: block; }
   #qPop { left: 0; right: auto; width: 420px; }
   .pop .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
-  .pop .row select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
+  .pop .row select { font: inherit; height: 26px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 6px; }
+  /* small action buttons in menus, the inspector and dialogs */
+  button.nav { font: inherit; font-size: 12px; height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--ink); cursor: pointer; white-space: nowrap; }
+  button.nav:hover { border-color: var(--accent); color: var(--accent); }
+  button.nav:disabled { opacity: .45; cursor: default; border-color: var(--line); color: var(--ink); }
+  .pop .acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 12px 8px; }
+  .pop .file { padding: 2px 12px 6px; font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pop .h.with { display: flex; align-items: center; justify-content: space-between; }
+  .h button.nav { text-transform: none; letter-spacing: normal; }
   .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
   .seg2 { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; margin: 4px 0 6px; }
   .seg2 button { font: 11px var(--mono); border: 0; background: var(--bg); color: var(--ink); padding: 2px 7px; cursor: pointer; }
@@ -222,8 +233,8 @@
     <select id="sysSel" title="Highlight a subsystem (canvas) or go to its pages"></select>
     <select id="partSel" title="Go to a device, fuse, relay or ground"></select>
     <div class="menu"><button id="pwrBtn" class="icon" title="Power state and driver inputs (the simulation)"><svg viewBox="0 0 24 24"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg><span id="pwrTag"></span></button><div class="pop" id="pwrPop"></div></div>
+    <div class="menu" id="opts"><button id="optsBtn" class="icon" title="Vehicle options"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button><div class="pop" id="optsPanel"></div></div>
     <div class="menu"><button id="qnBtn" class="icon" title="Questions: where the manual disagrees with itself"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg><span class="badge"></span></button><div class="pop" id="qnPop"></div></div>
-    <div class="menu" id="opts"><button id="optsBtn" class="icon" title="Vehicle options"><svg viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg><span class="badge"></span></button><div class="pop" id="optsPanel"></div></div>
   </div>
 </header>
 <main>
@@ -233,8 +244,8 @@
     <div id="canvas"></div>
     <div class="float" id="crumbs"></div>
     <div class="float" id="pageInfo"><span class="code" id="pno"></span><span id="ptitle"></span></div>
-    <div class="float" id="viewBar"><span class="nav2" id="histNav"><button data-hist="-1" title="Back">‹</button><button data-hist="1" title="Forward">›</button></span><span class="nav2" id="pageNav"><button id="prev" title="Previous page">‹</button><button id="next" title="Next page">›</button></span>
-      <button id="zout" title="Zoom out">−</button><button id="zin" title="Zoom in">+</button><button id="zfit" title="Fit">⤢</button></div>
+    <div class="float" id="viewBar"><span class="nav2" id="histNav"><button class="icon" data-hist="-1" title="Back"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><button class="icon" data-hist="1" title="Forward"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></span><span class="nav2" id="pageNav"><button class="icon" id="prev" title="Previous page"><svg viewBox="0 0 24 24"><path d="M18 15l-6-6-6 6"/></svg></button><button class="icon" id="next" title="Next page"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></span>
+      <button class="icon" id="zout" title="Zoom out"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button><button class="icon" id="zin" title="Zoom in"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6M11 8v6"/></svg></button><button class="icon" id="zfit" title="Fit"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>
   </section>
 </main>
 <div id="modal" hidden><div class="mbox"><button class="mclose" title="Close (Esc)">×</button><div class="mbody"></div></div></div>
@@ -452,11 +463,11 @@ function edgeOK(ei) {
 function renderOpts() {
   const feats = G.features || {};
   let h = `
-    ${Backend.mode === "browser" ? `<div class="h">This manual</div><div class="row"><span>${esc(G.source || "")}</span>
-      <span><button id="reread" class="nav" title="Read it again with your colour answers applied">read again</button>
-      <button id="another" class="nav">open another</button></span></div>${Backend.hasService ? `<div class="row"><span>Repair manual data</span>
-      <span><button id="svcDl" class="nav" title="Save the repair manual's .service.json: open it next time instead of the PDF">download .service.json</button></span></div>` : ""}` : ""}
-    <div class="h">Options <button id="carSave" class="nav" title="Save these as your car's options: the build and wired validate use them">save as my car</button></div>`;
+    ${Backend.mode === "browser" ? `<div class="h">This manual</div><div class="file" title="${esc(G.source || "")}">${esc(G.source || "")}</div>
+      <div class="acts"><button id="reread" class="nav" title="Read it again with your colour answers applied">Read again</button>
+      ${Backend.hasService ? `<button id="svcDl" class="nav" title="Save the repair manual's .service.json: open it next time instead of the PDF">Download .service.json</button>` : ""}
+      <button id="another" class="nav" title="Forget this manual, its repair manual data, colour answers and options, and go back to the start screen">Close manual</button></div>` : ""}
+    <div class="h with">Options <button id="carSave" class="nav" title="Save these as your car's options: the build and wired validate use them">Save as my car</button></div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
     const [y, n] = f === "Automatic transmission (A/T)" ? ["A/T", "M/T"] : ["with", "without"];
@@ -475,7 +486,9 @@ function renderOpts() {
   if ($("#reread")) $("#reread").onclick = async () => {
     try { const g = await Backend.rebuild(); if (g) location.reload(); } catch (e) { alertLine("Couldn't read it again: " + e.message); }
   };
-  if ($("#another")) $("#another").onclick = () => Backend.openAnother();
+  if ($("#another")) $("#another").onclick = () => {
+    if (confirm("Close this manual? Its colour answers and options are forgotten too.")) Backend.closeManual();
+  };
   if ($("#svcDl")) $("#svcDl").onclick = () => Backend.downloadService();
   $("#optsPanel").querySelectorAll("select[data-f]").forEach(sl => sl.onchange = () => {
     const f = sl.dataset.f;
@@ -489,7 +502,6 @@ function renderOpts() {
 function updateOptsBtn() {
   const n = Object.keys(OPT).length;
   $("#optsBtn").classList.toggle("active", n > 0);
-  $("#optsBtn .badge").textContent = n || "";
   if ($("#optsPanel").classList.contains("on")) renderOpts();
 }
 function refreshAll() {
@@ -743,6 +755,7 @@ function renderQuestions() {
   const qs = G.conflicts || [], done = Object.entries(G.decided_pins || {});
   $("#qnBtn .badge").textContent = qs.length || "";
   $("#qnBtn").classList.toggle("active", qs.length > 0);
+  $("#qnBtn").parentElement.hidden = !qs.length;
   const pop = $("#qnPop");
   if (!pop.classList.contains("on")) return;
   let h = `<div class="card sub">Places where the manual disagrees with itself. Pick the right wire colour, or say both are real; answers are saved next to the manual.</div>`;
@@ -1072,6 +1085,14 @@ async function applyView(q) {
 }
 window.addEventListener("popstate", ev => { if (mode === "canvas" && (!ev.state || ev.state.canvas)) applyView(new URLSearchParams(location.search)); });
 
+/* the logo: back to the systems overview */
+function home() {
+  if (mode !== "canvas") setMode("canvas");
+  Canvas.select(null);
+  Canvas.unfocus();
+  Canvas.fit();
+}
+
 let canvasMounted = false;
 function showCanvas() {
   if (canvasMounted) return;
@@ -1324,7 +1345,8 @@ Backend.init().then(g => {
   for (const p in pageNodes) pageNodes[p] = [...pageNodes[p]];
   pages = Object.keys(G.pages).map(Number).sort((a, b) => a - b);
   const pins = Object.values(G.nodes).filter(n => n.kind === "pin").length;
-  $("#brand").title = `${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
+  $("#brand").onclick = home;
+  $("#brand").title = `Systems overview · ${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
   if (STATE) { SIM = true; runSim(); }
   fillSystems(); fillParts(); renderPower(); renderQuestions(); updateOptsBtn();
   const want = new URLSearchParams(location.search);
