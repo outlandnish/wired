@@ -2,11 +2,11 @@
    Canvas.mount(el, graph, {colour, onDevice, onPin}, mode); select(pinOrDeviceId); highlight(systemName | null). */
 const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
-  const MARGIN = 200, FIT_PAD = 48, FIT_MAX = 1.5;
+  const MARGIN = 200, FIT_PAD = 48, FIT_MAX = 1.5, SUMMARY_PX = 320;     // a region narrower on screen: a summary card
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, input, layout, svg, scene, zoom, badge, labels;
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
-  let pinNets = {}, devPins = {}, devices = [], wires = [], junctions = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
+  let pinNets = {}, devPins = {}, devices = [], wires = [], junctions = [], bundles = [], summarised = new Set(), pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
   const visible = (b, v) => b.x < v.x1 && b.x + b.w > v.x0 && b.y < v.y1 && b.y + b.h > v.y0;
   const bbox = pts => {
@@ -25,7 +25,7 @@ const Canvas = (() => {
     badge = d3.select(el).append("div").attr("class", "cvstatus");
     svg = d3.select(el).insert("svg", ".cvstatus").attr("class", "cv");
     scene = svg.append("g");
-    for (const c of ["clusters", "wires", "junctions", "devices", "pins"]) scene.append("g").attr("class", c);
+    for (const c of ["bundles", "clusters", "wires", "junctions", "devices", "pins"]) scene.append("g").attr("class", c);
     labels = d3.select(el).insert("div", ".cvstatus").attr("class", "cvlabels");
     zoom = d3.zoom().scaleExtent([0.02, 2.5]).on("zoom", ev => { t = ev.transform; scene.attr("transform", t); schedule(); });
     svg.call(zoom).on("dblclick.zoom", null);
@@ -77,9 +77,15 @@ const Canvas = (() => {
     });
     junctions = Object.entries(layout.junctions).map(([id, j]) => ({ id, ...j, w: 0, h: 0 }));
     const clusters = Object.entries(layout.clusters);
+    const count = {};
+    for (const b of Object.values(layout.devices)) count[b.cluster] = (count[b.cluster] || 0) + 1;
     scene.select(".clusters").selectAll("rect").data(clusters, d => d[0]).join("rect")
-      .attr("x", d => d[1].x).attr("y", d => d[1].y).attr("width", d => d[1].w).attr("height", d => d[1].h).attr("rx", 14);
-    labels.selectAll("div").data(clusters, d => d[0]).join("div").text(d => d[0]).attr("title", d => d[0]);
+      .attr("x", d => d[1].x).attr("y", d => d[1].y).attr("width", d => d[1].w).attr("height", d => d[1].h).attr("rx", 14)
+      .on("click", (ev, d) => { if (summarised.has(d[0])) { ev.stopPropagation(); fit(d[1], true); } })
+      .call(r => r.selectAll("title").data(d => [d]).join("title").text(d => `${d[0]} · ${count[d[0]] || 0} devices`));
+    labels.selectAll("div").data(clusters, d => d[0]).join("div").attr("title", d => d[0])
+      .html(d => `<b>${d[0].replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c])}</b><small>${count[d[0]] || 0} devices</small>`);
+    bundles = regionBundles();
     for (const c of ["wires", "junctions", "devices", "pins"]) scene.select("." + c).selectAll("*").remove();
     fit();
   }
@@ -109,14 +115,34 @@ const Canvas = (() => {
   // idle wires are one quiet grey; selection, hover and a highlighted subsystem show their real colours
   const coloured = w => wireSel(w) || hoverNets.has(w.net) || (!!lit && wireLit(w));
 
+  /* wires between regions, counted by net: the overview's bundles */
+  function regionBundles() {
+    const regionOf = id => (layout.devices[deviceOf[id]] || {}).cluster, by = {};
+    for (const ends of input.nets) {
+      const rs = [...new Set(ends.map(regionOf).filter(Boolean))].sort();
+      for (let i = 0; i < rs.length; i++) for (const r of rs.slice(i + 1)) by[rs[i] + "\u0000" + r] = (by[rs[i] + "\u0000" + r] || 0) + 1;
+    }
+    const mid = c => [layout.clusters[c].x + layout.clusters[c].w / 2, layout.clusters[c].y + layout.clusters[c].h / 2];
+    return Object.entries(by).map(([k, n]) => { const [a, b] = k.split("\u0000"); return { id: k, n, a: mid(a), b: mid(b) }; });
+  }
+
   function draw() {
     if (!layout) return;
     const k = t.k, [x0, y0] = t.invert([-MARGIN, -MARGIN]), [x1, y1] = t.invert([el.clientWidth + MARGIN, el.clientHeight + MARGIN]);
     const v = { x0, y0, x1, y1 };
     svg.classed("far", k < LOD.names).classed("focus", !!lit);
-    labels.selectAll("div").style("transform", d => `translate(${t.applyX(d[1].x)}px, ${t.applyY(d[1].y)}px)`)
-      .style("max-width", d => `${d[1].w * k - 16}px`).style("display", d => d[1].w * k < 64 ? "none" : null);
-    const shown = devices.filter(d => visible(d, v));
+    summarised = new Set(Object.entries(layout.clusters).filter(([, c]) => c.w * k < SUMMARY_PX).map(([n]) => n));
+    labels.selectAll("div").classed("summary", d => summarised.has(d[0]))
+      .style("transform", d => `translate(${t.applyX(d[1].x)}px, ${t.applyY(d[1].y)}px)`)
+      .style("width", d => summarised.has(d[0]) ? `${d[1].w * k}px` : null).style("height", d => summarised.has(d[0]) ? `${d[1].h * k}px` : null)
+      .style("font-size", d => summarised.has(d[0]) ? `${Math.max(9, Math.min(18, d[1].w * k / 11))}px` : null)
+      .style("max-width", d => summarised.has(d[0]) ? null : `${d[1].w * k - 16}px`)
+      .style("display", d => d[1].w * k < 40 ? "none" : null);
+    scene.select(".clusters").selectAll("rect").classed("summary", d => summarised.has(d[0]));
+    const shown = devices.filter(d => visible(d, v) && !summarised.has(d.cluster));
+    scene.select(".bundles").selectAll("line").data(k < LOD.wires ? bundles : [], d => d.id)
+      .join("line").attr("x1", d => d.a[0]).attr("y1", d => d.a[1]).attr("x2", d => d.b[0]).attr("y2", d => d.b[1])
+      .style("stroke-width", d => `${1 + Math.log2(d.n) * 1.2}px`);
 
     const far = k < LOD.wires;
     const shownWires = wires.filter(w => visible(w, v) && (!far || coloured(w))).map(w => [w, coloured(w)]);
