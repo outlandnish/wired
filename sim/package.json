@@ -10,6 +10,7 @@
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.20.8",
+    "elkjs": "^0.12.2",
     "esbuild": "^0.24.0",
     "typescript": "^5.6.0",
     "zod": "^4.6.7"

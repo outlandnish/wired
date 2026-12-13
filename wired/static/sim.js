@@ -28,6 +28,7 @@ var WiredSim = (() => {
     ecuOutputs: () => ecuOutputs,
     edgeOK: () => edgeOK,
     inputOverrides: () => inputOverrides,
+    layoutInput: () => layoutInput,
     model: () => model,
     protects: () => protects,
     protectsJSON: () => protectsJSON,
@@ -916,8 +917,11 @@ var WiredSim = (() => {
         return r;
       });
       const count = {};
-      for (const p of c.pages || []) for (const s of pageSys[p] || []) count[s] = (count[s] || 0) + 1;
-      const home = Object.keys(count).sort((a, b) => count[b] - count[a] || sysPages[a].length - sysPages[b].length || a.localeCompare(b))[0] || null;
+      for (const p of c.pages || []) if (pageSys[p] && pageSys[p].length) {
+        const t = pageSys[p].join(" / ");
+        count[t] = (count[t] || 0) + 1;
+      }
+      const home = Object.keys(count).sort((a, b) => count[b] - count[a] || a.length - b.length || a.localeCompare(b))[0] || null;
       parts.push({ id: c.id, name: c.name || c.id, type: c.type, pins, systems: sysOf(c.pages || []), home });
     }
     const isEnd = (id) => {
@@ -996,6 +1000,22 @@ var WiredSim = (() => {
       stack.push(v);
     }
     return seen.has(b) ? [...keep].filter((i) => seen.has(E[i].a)).sort((x, y) => x - y) : [];
+  }
+  var RANK = { fuse: 0, relay: 1, ground: 3 };
+  function layoutInput(m) {
+    return {
+      parts: m.parts.map((p) => {
+        var _a;
+        return {
+          id: p.id,
+          name: p.name,
+          home: p.home,
+          rank: (_a = RANK[p.type]) != null ? _a : 2,
+          pins: p.pins.map((x) => ({ id: x.id, label: x.name || x.pin, ...x.dir ? { dir: x.dir } : {} }))
+        };
+      }),
+      nets: m.nets.filter((n) => n.ends.length > 1).map((n) => n.ends)
+    };
   }
   function canvasModelJSON(G) {
     return JSON.stringify(canvasModel(G));

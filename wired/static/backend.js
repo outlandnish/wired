@@ -5,8 +5,8 @@
      PDF and your answers stay in this browser (IndexedDB / localStorage). Nothing is uploaded. */
 const Backend = (() => {
   let mode = null;                 // "server" | "browser"
-  let worker = null, seq = 0;
-  const waiting = new Map(), pageCache = new Map();
+  let pdfSent = false;
+  const pageCache = new Map();
   let current = null;              // browser mode: {name, pdf: ArrayBuffer, service, graph}
 
   // ---- IndexedDB: one record, the manual you opened last
@@ -24,24 +24,29 @@ const Backend = (() => {
     return new Promise((res, rej) => { const t = db.transaction("kv", "readwrite").objectStore("kv").put(v, k); t.onsuccess = () => res(); t.onerror = () => rej(t.error); });
   }
 
-  // ---- the worker
-  function call(msg, transfer) {
-    if (!worker) {
-      const cfg = window.WIRED_CONFIG || {};
-      const q = new URLSearchParams(Object.entries(cfg).filter(([, v]) => v));
-      worker = new Worker("worker.js" + (q.toString() ? "?" + q : ""));
-      worker.onmessage = ev => {
-        const m = ev.data;
-        if (m.type === "log") { log(m.text); return; }
-        if (m.type === "progress") { showProgress(m); return; }
-        const w = waiting.get(m.id); if (!w) return;
-        waiting.delete(m.id);
-        m.ok ? w.res(m) : w.rej(new Error(m.error));
-      };
-    }
-    const id = ++seq;
-    return new Promise((res, rej) => { waiting.set(id, { res, rej }); worker.postMessage({ ...msg, id }, transfer || []); });
+  // ---- workers: request / reply by id
+  function rpc(url, onOther) {           // url: () => string, read when the worker starts
+    let w = null, seq = 0;
+    const waiting = new Map();
+    return (msg, transfer) => {
+      if (!w) {
+        w = new Worker(url());
+        w.onmessage = ev => {
+          const m = ev.data, p = waiting.get(m.id);
+          if (!p) { if (onOther) onOther(m); return; }
+          waiting.delete(m.id);
+          m.ok ? p.res(m) : p.rej(new Error(m.error));
+        };
+      }
+      const id = ++seq;
+      return new Promise((res, rej) => { waiting.set(id, { res, rej }); w.postMessage({ ...msg, id }, transfer || []); });
+    };
   }
+  const call = rpc(() => {
+    const q = new URLSearchParams(Object.entries(window.WIRED_CONFIG || {}).filter(([, v]) => v));
+    return "worker.js" + (q.toString() ? "?" + q : "");
+  }, m => m.type === "log" ? log(m.text) : m.type === "progress" && showProgress(m));
+  const layoutCall = rpc(() => "layout.worker.js");
 
   // ---- the start screen (browser mode)
   const PROGRESS_HTML = `<div id="stProg" style="margin:8px 0">
@@ -99,6 +104,7 @@ const Backend = (() => {
     log(`reading ${name}…`);
     const r = await call({ cmd: "build", pdf: new Uint8Array(pdf.slice(0)), decisions: decisions(),
                            service: service ? new Uint8Array(service.slice(0)) : null });
+    pdfSent = true;
     const g = JSON.parse(r.graph);
     g.source = name;                               // the worker reads it as manual.pdf
     current = { name, pdf, service: r.service, graph: JSON.stringify(g) };
@@ -125,7 +131,8 @@ const Backend = (() => {
     async pageSrc(p) {
       if (mode === "server") return `page/${p}.png`;
       if (pageCache.has(p)) return pageCache.get(p);
-      const first = !worker;
+      const first = !pdfSent;
+      pdfSent = true;
       const r = await call({ cmd: "page", n: p, zoom: 2, pdf: first ? new Uint8Array(current.pdf.slice(0)) : null });
       const url = URL.createObjectURL(new Blob([r.png], { type: "image/png" }));
       pageCache.set(p, url);
@@ -160,6 +167,8 @@ const Backend = (() => {
         return await buildFrom(current.name, current.pdf, current.service ? new TextEncoder().encode(current.service).buffer : null);
       } finally { d.remove(); logEl = progEl = null; }
     },
+    /* canvas positions for WiredSim.layoutInput(model): {layout, cached, ms} */
+    layout(input) { return layoutCall({ type: "layout", input }); },
     async openAnother() { await idbPut("manual", null); location.reload(); },
   };
 })();

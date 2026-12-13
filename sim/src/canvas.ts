@@ -47,10 +47,10 @@ export function canvasModel(G: Graph & Dict<any>): CanvasModel {
       if (dir) r.dir = dir;
       return r;
     });
+    // home: the page title (systems drawn together, "ABS / TRAC / VSC") most of its pages have; ties to the shorter title
     const count: Dict<number> = {};
-    for (const p of c.pages || []) for (const s of pageSys[p] || []) count[s] = (count[s] || 0) + 1;
-    // ties go to the smaller (more specific) system
-    const home = Object.keys(count).sort((a, b) => count[b] - count[a] || sysPages[a].length - sysPages[b].length || a.localeCompare(b))[0] || null;
+    for (const p of c.pages || []) if (pageSys[p] && pageSys[p].length) { const t = pageSys[p].join(" / "); count[t] = (count[t] || 0) + 1; }
+    const home = Object.keys(count).sort((a, b) => count[b] - count[a] || a.length - b.length || a.localeCompare(b))[0] || null;
     parts.push({ id: c.id, name: c.name || c.id, type: c.type, pins, systems: sysOf(c.pages || []), home });
   }
 
@@ -117,6 +117,23 @@ function wiresBetween(E: any[], es: number[], a: string, b: string, ends: Set<st
   const seen = new Set([a]), stack = [a];
   while (stack.length) for (const i of live(stack.pop() as string)) for (const v of [E[i].a, E[i].b]) if (!seen.has(v)) { seen.add(v); stack.push(v); }
   return seen.has(b) ? [...keep].filter(i => seen.has(E[i].a)).sort((x, y) => x - y) : [];
+}
+
+export interface LayoutInput {
+  parts: { id: string; name: string; home: string | null; rank: number; pins: { id: string; label: string; dir?: "in" | "out" }[] }[];
+  nets: string[][];
+}
+const RANK: Dict<number> = { fuse: 0, relay: 1, ground: 3 };       // supply on the left, ground on the right
+
+/* what the layout worker needs: positions depend on nothing else, so this is also its cache key */
+export function layoutInput(m: CanvasModel): LayoutInput {
+  return {
+    parts: m.parts.map(p => ({
+      id: p.id, name: p.name, home: p.home, rank: RANK[p.type] ?? 2,
+      pins: p.pins.map(x => ({ id: x.id, label: x.name || x.pin, ...(x.dir ? { dir: x.dir } : {}) })),
+    })),
+    nets: m.nets.filter(n => n.ends.length > 1).map(n => n.ends),
+  };
 }
 
 export function canvasModelJSON(G: Graph): string {

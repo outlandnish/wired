@@ -137,6 +137,6 @@ def test_brz_systems_and_homes(brz):
     parts = {p["id"]: p for p in m["parts"]}
     assert not set(parts) & {c for c, x in g["components"].items() if x["type"] in ("joint", "jb", "junction", "meta")}
     assert parts["A33"]["name"] == "ECM" and len(parts["A33"]["systems"]) > 3
-    assert parts["A33"]["home"] in parts["A33"]["systems"]
+    assert "Engine Control" in parts["A33"]["home"].split(" / ")
     horn = next(s for s in m["systems"] if s["name"] == "Horn")
     assert {"RELAY:HORN", "A49"} <= set(horn["components"])
