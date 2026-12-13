@@ -896,8 +896,8 @@ var WiredSim = (() => {
   };
   var IO = { input: "in", output: "out" };
   var squash = (s) => s.replace(/\s+/g, " ").trim();
-  var INNER = /^(DIODE|RES|LAMP):|^Unlabelled block| in /;
   function canvasModel(G) {
+    var _a;
     const N = G.nodes, E = G.edges, C = G.components;
     const pageSys = {}, sysPages = {};
     for (const [p, pg] of Object.entries(G.pages || {})) {
@@ -907,26 +907,41 @@ var WiredSim = (() => {
     const sysOf = (pages2) => uniq(pages2.flatMap((p) => pageSys[p] || [])).sort();
     const comps = Object.values(C).filter((c) => !NOT_PARTS.has(c.type)).sort((a, b) => num(a.id, b.id));
     const names = new Set(comps.map((c) => squash(c.name || c.id)));
+    const blockIn = {};
+    for (const c of comps) {
+      const m = / in (.+)$/.exec(squash(c.name || c.id));
+      if (m && names.has(m[1])) (blockIn[_a = squash(c.name || c.id).slice(0, -m[0].length)] || (blockIn[_a] = /* @__PURE__ */ new Set())).add(m[1]);
+    }
     const deviceOf = (c) => {
       const n = squash(c.name || c.id), m = / in (.+)$/.exec(n);
-      return m && names.has(m[1]) ? m[1] : n;
+      if (m && names.has(m[1])) return m[1];
+      const hosts = blockIn[n];
+      return hosts && hosts.size === 1 && (c.pins || []).length && c.pins.every((p) => {
+        var _a2;
+        return (_a2 = (N[p] || {}).pin) == null ? void 0 : _a2.startsWith("*");
+      }) ? [...hosts][0] : n;
     };
     const byDevice = {};
     for (const c of comps) push(byDevice, deviceOf(c), c);
-    const devices = Object.entries(byDevice).map(([name, all]) => {
-      const cs = [...all.filter((c) => !INNER.test(c.id)), ...all.filter((c) => INNER.test(c.id))];
-      const pins = [];
+    const pinOf = (p, c) => {
+      const n = N[p], r = { id: p, pin: n.pin || "", connector: c.id, systems: sysOf(uniq((n.at || []).map((a) => a[0]))) };
+      const label = n.func || n.sm && n.sm.symbol, dir = IO[(n.sm && n.sm.io || "").toLowerCase()];
+      if (label) r.name = label;
+      if (dir) r.dir = dir;
+      return r;
+    };
+    const blockPins = [];
+    const devices = Object.entries(byDevice).map(([name, cs]) => {
+      const pins = [], connectors = [];
       for (const c of cs) {
         let ids = (c.pins || []).filter((p) => N[p]);
         if (!ids.length && (N[c.id] || {}).kind === "ground") ids = [c.id];
-        for (const p of ids) {
-          const n = N[p], r = { id: p, pin: n.pin || "", connector: c.id, systems: sysOf(uniq((n.at || []).map((a) => a[0]))) };
-          const label = n.func || n.sm && n.sm.symbol, dir = IO[(n.sm && n.sm.io || "").toLowerCase()];
-          if (label) r.name = label;
-          if (INNER.test(c.id)) r.block = squash(c.name || c.id).replace(/ in .+$/, "");
-          if (dir) r.dir = dir;
-          pins.push(r);
+        if (squash(c.name || c.id) !== name) {
+          ids.forEach((p) => blockPins.push({ id: p, device: name, connector: c.id, pin: N[p].pin || "" }));
+          continue;
         }
+        connectors.push(c.id);
+        ids.forEach((p) => pins.push(pinOf(p, c)));
       }
       const pages2 = uniq(cs.flatMap((c) => c.pages || []));
       const count = {};
@@ -935,11 +950,10 @@ var WiredSim = (() => {
         count[t] = (count[t] || 0) + 1;
       }
       const titles = Object.keys(count).sort((a, b) => count[b] - count[a] || a.length - b.length || a.localeCompare(b));
-      const types = uniq(cs.map((c) => c.type));
-      return { id: name, name, type: types.length === 1 ? types[0] : "part", connectors: cs.map((c) => c.id), pins, systems: sysOf(pages2), titles };
+      const types = uniq(cs.filter((c) => connectors.includes(c.id)).map((c) => c.type));
+      return { id: name, name, type: types.length === 1 ? types[0] : "part", connectors, pins, inside: [], systems: sysOf(pages2), titles };
     }).sort((a, b) => num(a.id, b.id));
-    const devOfPin = {};
-    for (const d of devices) for (const p of d.pins) devOfPin[p.id] = d.id;
+    const inBlock = new Set(blockPins.map((b) => b.id));
     const systems = Object.keys(sysPages).sort().map((name) => ({
       name,
       pages: sysPages[name].sort((a, b) => a - b),
@@ -947,7 +961,7 @@ var WiredSim = (() => {
     }));
     const isEnd = (id) => {
       const n = N[id] || {};
-      return n.kind === "ground" || n.kind === "pin" && !PASS.has(n.ctype);
+      return !inBlock.has(id) && (n.kind === "ground" || n.kind === "pin" && !PASS.has(n.ctype));
     };
     const isDead = (id) => {
       const n = N[id] || {};
@@ -976,22 +990,40 @@ var WiredSim = (() => {
       if (dead.length) net.offpage = uniq(dead.flatMap((d) => N[d].dest || [N[d].label || d])).sort();
       nets.push(net);
     }
-    const alias = copiesOf(G, devices, nets);
-    const keep = (p) => alias[p] || p;
-    for (const d of devices) {
-      const byId = {};
-      for (const x of d.pins) byId[x.id] = x;
-      for (const x of d.pins) if (alias[x.id]) byId[alias[x.id]].systems = uniq([...byId[alias[x.id]].systems, ...x.systems]).sort();
-      d.pins = d.pins.filter((x) => !alias[x.id]);
-      d.connectors = d.connectors.filter((c) => d.pins.some((x) => x.connector === c));
+    const onNet = {};
+    nets.forEach((n) => {
+      const blocks = uniq(n.edges.flatMap((i) => [E[i].a, E[i].b])).filter((v) => inBlock.has(v));
+      for (const p of blocks) onNet[p] = [...n.ends, ...blocks.filter((q) => q !== p)];
+    });
+    const alias = copiesOf(G, blockPins, onNet);
+    const byDev = {};
+    for (const d of devices) byDev[d.id] = d;
+    const kept = {};
+    for (const b of blockPins) if (!alias[b.id]) push(kept, b.connector, b);
+    const copies = {};
+    for (const b of blockPins) push(copies, alias[b.id] || b.id, b.id);
+    for (const [cid, ts] of Object.entries(kept).sort(([a], [b]) => num(a, b))) {
+      const drawings = uniq(ts.flatMap((t) => copies[t.id].map((p) => N[p].connector))).sort(num);
+      byDev[ts[0].device].inside.push({
+        block: squash(C[cid].name || cid).replace(/ in .+$/, ""),
+        drawings,
+        terminals: ts.map((t) => {
+          const near = uniq(copies[t.id].flatMap((p) => onNet[p] || []));
+          return {
+            pin: t.pin.startsWith("*") ? "" : t.pin,
+            reaches: near.filter((q) => !inBlock.has(q)).sort(num),
+            joins: uniq(near.filter((q) => inBlock.has(q)).map((q) => alias[q] || q)).filter((q) => q !== t.id).sort(num)
+          };
+        })
+      });
     }
-    for (const n of nets) n.ends = uniq(n.ends.map(keep)).sort(num);
+    const devOfPin = {};
+    for (const d of devices) for (const p of d.pins) devOfPin[p.id] = d.id;
     const byPair = /* @__PURE__ */ new Map();
     nets.forEach((net, ni) => {
-      const ends = uniq(net.edges.flatMap((i) => [E[i].a, E[i].b])).filter(isEnd).sort(num), endSet = new Set(ends);
+      const ends = net.ends, endSet = new Set(ends);
       for (let k = 0; k < ends.length; k++) for (const o of ends.slice(k + 1)) {
-        const [a, b] = [keep(ends[k]), keep(o)].sort(num);
-        if (a === b) continue;
+        const [a, b] = [ends[k], o];
         const route = wiresBetween(E, net.edges, ends[k], o, endSet);
         if (!route.length) continue;
         const key = a + "\0" + b, l = byPair.get(key);
@@ -1011,18 +1043,15 @@ var WiredSim = (() => {
       if (devOfPin[a] === devOfPin[b]) link.internal = true;
       links.push(link);
     }
-    return { systems, devices, links, nets, aliases: alias };
+    return { systems, devices, links, nets };
   }
-  function copiesOf(G, devices, nets) {
-    const N = G.nodes, C = G.components;
-    const next = {};
-    for (const n of nets) for (const p of n.ends) for (const q of n.ends) if (p !== q) push(next, p, q);
+  function copiesOf(G, terminals, next) {
+    const C = G.components, isBlock = new Set(terminals.map((t) => t.id));
     const page = {}, drawing = {}, role = {};
     const byComp = {}, byName = {};
     const channels = {};
-    for (const d of devices) for (const x of d.pins) {
-      if (!INNER.test(x.connector)) continue;
-      const c = C[x.connector], name = d.id + "\0" + (c.name || c.id);
+    for (const x of terminals) {
+      const c = C[x.connector], name = x.device + "\0" + (c.name || c.id);
       const m = /-\*p(\d+)(\.\d+)?([A-Z])\d+$/.exec(x.id);
       page[x.id] = m ? +m[1] : (c.pages || [0])[0];
       drawing[x.id] = (c.name || c.id) + "@" + page[x.id];
@@ -1057,7 +1086,7 @@ var WiredSim = (() => {
       const a = new Set((next[p] || []).map(find));
       return (next[q] || []).some((o) => a.has(find(o)));
     };
-    const outside = (p) => new Set((next[p] || []).filter((o) => !INNER.test((N[o] || {}).connector || "")));
+    const outside = (p) => new Set((next[p] || []).filter((o) => !isBlock.has(o)));
     const clash = (p, q) => {
       const a = outside(p), b = outside(q);
       return a.size > 0 && b.size > 0 && ![...a].some((o) => b.has(o));
@@ -1155,9 +1184,7 @@ var WiredSim = (() => {
     };
   }
   function pinLabel(x, withConnector) {
-    const num2 = x.pin.startsWith("*") ? "" : x.pin;
-    const where = x.block || (withConnector && num2 ? `${x.connector}-` : "");
-    return [x.block ? [where, num2].filter(Boolean).join(" ") : where + num2, x.name].filter(Boolean).join(" ");
+    return [withConnector ? `${x.connector}-${x.pin}` : x.pin, x.name].filter(Boolean).join(" ");
   }
   function canvasModelJSON(G) {
     return JSON.stringify(canvasModel(G));

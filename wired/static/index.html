@@ -987,7 +987,7 @@ function showCanvas() {
   $("#cvMode").value = cvModeSaved();
   Canvas.mount($("#canvas"), G, {
     colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
-    onDevice: d => !d ? Canvas.select(null) : d.connectors.length === 1 ? selectComp(d.connectors[0]) : selectDevice(d.name),
+    onDevice: d => !d ? Canvas.select(null) : d.connectors.length === 1 && !d.inside.length ? selectComp(d.connectors[0]) : selectDevice(d.name),
     onPin: selectPin,
   }, $("#cvMode").value).then(() => { if (sel) Canvas.select(sel.id); if (leftTab === "systems") renderSystems(); },
     e => { $("#canvas").textContent = "layout failed: " + e.message; });

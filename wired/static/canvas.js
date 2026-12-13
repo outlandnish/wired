@@ -4,7 +4,7 @@ const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
   const MARGIN = 200, STUB = 18;
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
-  let el, hooks, model, layout, svg, scene, zoom, badge, labels;
+  let el, hooks, graph, model, layout, svg, scene, zoom, badge, labels;
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
   let devices = [], wires = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
@@ -19,9 +19,9 @@ const Canvas = (() => {
     return [[a.x, a.y], [ax, a.y], [mx, a.y], [mx, b.y], [bx, b.y], [b.x, b.y]];
   };
 
-  async function mount(target, graph, h, mode) {
-    el = target; hooks = h;
-    model = WiredSim.canvasModel(graph);
+  async function mount(target, g, h, mode) {
+    el = target; hooks = h; graph = g;
+    model = WiredSim.canvasModel(g);
     for (const l of model.links) linkOf[l.a + "|" + l.b] = linkOf[l.b + "|" + l.a] = l;
     for (const s of model.systems) systemOf[s.name] = { devices: new Set(s.devices), pages: new Set(s.pages) };
     pinIds = new Set(model.devices.flatMap(d => d.pins.map(x => x.id)));
@@ -48,10 +48,8 @@ const Canvas = (() => {
     badge.text(r.cached ? "layout from cache" : `layout ${r.ms} ms`);
     devices = model.devices.map(d => ({ ...d, ...layout.devices[d.id], label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) }));
     for (const d of devices) {
-      const own = d.connectors.filter(c => d.pins.some(x => x.connector === c && !x.block));
-      d.own = own.join(" ");
-      pinsOf[d.id] = d.pins.map(x => ({ ...x, ...layout.ports[x.id], label: fitText(WiredSim.pinLabel(x, own.length > 1), d.w / 2 - 10, 4.3) }));
-      for (const id of [...d.connectors, ...d.pins.map(x => x.id)]) deviceOf[id] = d.id;
+      pinsOf[d.id] = d.pins.map(x => ({ ...x, ...layout.ports[x.id], label: fitText(WiredSim.pinLabel(x, d.connectors.length > 1), d.w / 2 - 10, 4.3) }));
+      for (const id of [...d.connectors, ...d.pins.map(x => x.id), ...d.inside.flatMap(b => b.drawings)]) deviceOf[id] = d.id;
     }
     const wire = (i, a, b, points) => {
       const link = linkOf[a + "|" + b] || { colours: [], pages: [] };
@@ -99,7 +97,7 @@ const Canvas = (() => {
       .join(enter => enter.append("g").attr("class", "device")
         .call(g => g.append("rect").attr("x", d => d.x).attr("y", d => d.y).attr("width", d => d.w).attr("height", d => d.h).attr("rx", 3))
         .call(g => g.append("text").attr("class", "name").attr("x", d => d.x + 6).attr("y", d => d.y + 14).text(d => d.label))
-        .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + 25).text(d => fitText(d.own, d.w - 12, 5.4)))
+        .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + 25).text(d => fitText(d.connectors.join(" "), d.w - 12, 5.4)))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); }))
       .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit);
 
@@ -114,9 +112,8 @@ const Canvas = (() => {
   }
 
   function select(id) {
-    if (model && model.aliases[id]) id = model.aliases[id];
     selected = id;
-    selectedDevice = deviceOf[id] || id;
+    selectedDevice = deviceOf[id] || deviceOf[(graph.nodes[id] || {}).connector] || id;     // a block's pin: its device
     pinSelected = pinIds.has(id);
     schedule();
   }

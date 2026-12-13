@@ -67,6 +67,7 @@ def test_brz_every_wire_is_in_a_link(brz):
     in_net = [i for n in m["nets"] for i in n["edges"]]
     assert sorted(in_net) == list(range(len(E)))                         # each edge in exactly one net
     covered = {i for l in m["links"] for i in l["edges"]}
+    blocks = {c for d in m["devices"] for b in d["inside"] for c in b["drawings"]}       # wiring inside a device
     net_of = {i: k for k, n in enumerate(m["nets"]) for i in n["edges"]}
     # a wire in no link is on a stub: one that only reaches an arrow naming another system, a shield's drain,
     # or a loose end, never a second pin
@@ -95,9 +96,10 @@ def test_brz_every_wire_is_in_a_link(brz):
                         seen.add(w)
                         q.append(w)
             touches = {v for v in seen if v in ends}
-            stops = {v for v in seen if N[v]["kind"] in ("ref", "shield") or deg[v] == 1}
+            stops = {v for v in seen if N[v]["kind"] in ("ref", "shield") or deg[v] == 1 or N[v].get("connector") in blocks}
             assert len(touches) <= 1 and stops, (E[i], touches)
-    assert sum(1 for i, e in enumerate(E) if e["kind"] == "wire" and i not in covered) < 100
+    inside = {i for i, e in enumerate(E) if {N[e["a"]].get("connector"), N[e["b"]].get("connector")} & blocks}
+    assert sum(1 for i, e in enumerate(E) if e["kind"] == "wire" and i not in covered and i not in inside) < 100
 
 
 def test_brz_links_join_pins_only(brz):
@@ -140,7 +142,7 @@ def test_brz_systems_and_homes(brz):
     assert not set(connectors) & {c for c, x in g["components"].items() if x["type"] in ("joint", "jb", "junction", "meta")}
     assert devs["ECM"]["connectors"] == ["A33", "A34", "A35", "A36"] and len(devs["ECM"]["systems"]) > 3
     assert "Engine Control" in devs["ECM"]["titles"][0].split(" / ")
-    meter = devs["Combination Meter Assembly"]["connectors"]                # blocks drawn inside it join it
+    meter = [c for b in devs["Combination Meter Assembly"]["inside"] for c in b["drawings"]]   # blocks drawn inside it
     assert "DIODE:p84-2" in meter and not any(d.startswith("Diode in Combination Meter") for d in devs)
     horn = next(s for s in m["systems"] if s["name"] == "Horn")
     assert {"HORN relay", "High Pitched Horn Assembly"} <= set(horn["devices"])
@@ -169,35 +171,33 @@ def test_block_drawn_on_two_pages_is_one():
                                         "pins": ["Power Circuit in Meter-*p1T1", "Power Circuit in Meter-*p2T1"], "pages": [1, 2]}}
     m = canvas_model({"nodes": nodes, "edges": edges, "components": comps,
                       "pages": {"1": {"system": "Meter"}, "2": {"system": "Meter / Lighting"}}})
-    assert m["aliases"] == {"DIODE:p2-1-A": "DIODE:p1-1-A", "DIODE:p2-1-K": "DIODE:p1-1-K",
-                            "Power Circuit in Meter-*p2T1": "Power Circuit in Meter-*p1T1"}
     meter = next(d for d in m["devices"] if d["id"] == "Meter")
-    assert meter["connectors"] == ["M", "DIODE:p1-1", "DIODE:p1-2", "Power Circuit in Meter"]
-    kept = {x["id"]: x for x in meter["pins"]}
-    assert "DIODE:p2-1-A" not in kept and kept["DIODE:p1-1-A"]["systems"] == ["Lighting", "Meter"]
-    assert kept["DIODE:p1-1-A"]["block"] == "Diode"
-    links = {(l["a"], l["b"]) for l in m["links"]}
-    assert ("DIODE:p1-1-A", "M-1") in links and not any("p2-1" in a + b for a, b in links)
+    assert [x["id"] for x in meter["pins"]] == ["M-1", "M-2"] and meter["connectors"] == ["M"]     # what you can probe
+    inside = {(b["block"], tuple(b["drawings"])): b for b in meter["inside"]}
+    assert set(inside) == {("Diode", ("DIODE:p1-1", "DIODE:p2-1")), ("Diode", ("DIODE:p1-2",)),
+                           ("Power Circuit", ("Power Circuit in Meter",))}
+    d1 = {t["pin"]: t for t in inside[("Diode", ("DIODE:p1-1", "DIODE:p2-1"))]["terminals"]}
+    assert d1["A"]["reaches"] == ["M-1"] and "Power Circuit in Meter-*p1T1" in d1["K"]["joins"]
+    assert not m["links"]                                     # nothing outside the meter
 
 
-def test_brz_meter_copies_merged(brz):
+def test_brz_meter_inside(brz):
     g, m = brz
-    meter = next(d for d in m["devices"] if d["id"] == "Combination Meter Assembly")
-    assert len(meter["connectors"]) < 100                    # 141 drawings before
-    kept = {x["id"] for d in m["devices"] for x in d["pins"]}
-    assert set(m["aliases"].values()) <= kept and not set(m["aliases"]) & kept
-    # the meter's two power diodes (from D7-1 and D7-2), drawn on a dozen pages, are two diodes
-    fed = {}
-    for l in m["links"]:
-        for a, b in ((l["a"], l["b"]), (l["b"], l["a"])):
-            if a.startswith("DIODE:") and a.endswith("-A") and b in ("D7-1", "D7-2") and a in {x["id"] for x in meter["pins"]}:
-                fed.setdefault(b, set()).add(a)
-    assert {k: len(v) for k, v in fed.items()} == {"D7-1": 1, "D7-2": 1}
-    # never two pins of one block drawn on one page in a merged pin
-    by = {}
-    for p, k in m["aliases"].items():
-        by.setdefault(k, [k]).append(p)
-    for pins in by.values():
-        drawn = [(g["components"][g["nodes"][p]["connector"]].get("name"), p.split("*p")[1][:3] if "*p" in p else
-                  g["components"][g["nodes"][p]["connector"]]["pages"][0]) for p in pins]
-        assert len(drawn) == len(set(drawn)), pins
+    devs = {d["id"]: d for d in m["devices"]}
+    meter = devs["Combination Meter Assembly"]
+    assert meter["connectors"] == ["D7"] and all(x["connector"] == "D7" for x in meter["pins"])
+    assert "LED Driver" not in devs and "CPU" not in devs     # page 328 names them without "in Combination Meter"
+    # the two power diodes, fed from D7-1 and D7-2 and drawn on 15 pages, are two blocks
+    power = [b for b in meter["inside"] if b["block"] == "Diode" and
+             any(t["pin"] == "A" and set(t["reaches"]) & {"D7-1", "D7-2"} for t in b["terminals"])]
+    assert len(power) == 2 and all(len(b["drawings"]) == 15 for b in power)
+    drawn = [c for d in m["devices"] for b in d["inside"] for c in b["drawings"]]
+    assert len(drawn) == len(set(drawn))
+    # every block wired outside its device also reaches one of the device's own pins
+    own = {x["id"]: d["id"] for d in m["devices"] for x in d["pins"]}
+    host = {c: d["id"] for d in m["devices"] for b in d["inside"] for c in b["drawings"]}
+    for n in m["nets"]:
+        touched = {host[g["nodes"][v]["connector"]] for i in n["edges"] for v in (g["edges"][i]["a"], g["edges"][i]["b"])
+                   if g["nodes"][v].get("connector") in host}
+        for d in touched:
+            assert not [e for e in n["ends"] if own.get(e) != d] or any(own.get(e) == d for e in n["ends"]), (d, n["ends"])
