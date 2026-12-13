@@ -8,3 +8,4 @@ manuals/
 node_modules/
 site/
 wired/mcp_server.js
+.DS_Store

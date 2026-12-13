@@ -1,0 +1,14 @@
+# The webapp as a static site: `wired webapp` needs only Python's standard library (the JS bundles are committed).
+# --vendor fetches Pyodide and the PyMuPDF wasm wheel from the npm registry and serves them from the site.
+[build]
+  command = "python3 -m wired webapp site --vendor"
+  publish = "site"
+
+[build.environment]
+  PYTHON_VERSION = "3.12"
+
+# the service worker must be re-checked on every visit, or updates wait on the HTTP cache
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
