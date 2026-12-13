@@ -89,6 +89,9 @@
     color: var(--muted); background: var(--panel); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
   .cv .wires path { fill: none; stroke: var(--wire-idle); stroke-width: 1px; vector-effect: non-scaling-stroke; }
   .cv .wires path.on { stroke-width: 1.8px; }
+  .cv.skeleton .device rect { stroke-dasharray: 3 3; animation: cvpulse 1.4s ease-in-out infinite; }
+  .cv.skeleton .wires path { stroke-opacity: .5; }
+  @keyframes cvpulse { 50% { fill-opacity: .4; } }
   .cv .wires path.sel { stroke-width: 2.6px; }
   .cv .device rect { fill: var(--bg); stroke: var(--muted); stroke-width: 1px; vector-effect: non-scaling-stroke; cursor: pointer; }
   .cv .device.on rect { stroke: var(--accent); stroke-width: 2.5px; }

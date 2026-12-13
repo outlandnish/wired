@@ -2,7 +2,7 @@
    Canvas.mount(el, graph, {colour, onDevice, onPin}, mode); select(pinOrDeviceId); highlight(systemName | null). */
 const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
-  const MARGIN = 200, STUB = 18, FIT_PAD = 48, FIT_MAX = 1.5;
+  const MARGIN = 200, FIT_PAD = 48, FIT_MAX = 1.5;
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, layout, svg, scene, zoom, badge, labels;
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null, hover = null;
@@ -13,21 +13,6 @@ const Canvas = (() => {
     const xs = pts.map(q => q[0]), ys = pts.map(q => q[1]), x = Math.min(...xs), y = Math.min(...ys);
     return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
   };
-  // a wire between clusters: out of each pin on its side (round its device's top or bottom if the other end is
-  // behind it), then across
-  const exit = (p, box, other) => {
-    const sx = p.x + (p.side === "E" ? STUB : -STUB), pts = [[p.x, p.y], [sx, p.y]];
-    if (p.side === "E" ? other.x < sx : other.x > sx)
-      pts.push([sx, other.y < box.y + box.h / 2 ? box.y - STUB : box.y + box.h + STUB]);
-    return pts;
-  };
-  const elbow = (a, b) => {
-    const pa = layout.ports[a], pb = layout.ports[b];
-    const A = exit(pa, layout.devices[deviceOf[a]], pb), B = exit(pb, layout.devices[deviceOf[b]], pa);
-    const ea = A[A.length - 1], eb = B[B.length - 1], mx = (ea[0] + eb[0]) / 2;
-    return [...A, [mx, ea[1]], [mx, eb[1]], ...B.reverse()];
-  };
-
   async function mount(target, g, h, mode) {
     el = target; hooks = h; graph = g;
     model = WiredSim.canvasModel(g);
@@ -48,24 +33,37 @@ const Canvas = (() => {
   }
 
   let want = null;
+  // cached: show it. Otherwise show the skeleton (regions laid out alone, ~1 s) until every wire is routed.
   async function relayout(mode) {
     want = mode;
-    badge.text(mode === "map" ? "laying out the whole car (first time ~15 s)…" : "laying out…");
-    const r = await Backend.layout(WiredSim.layoutInput(model), mode);
+    const input = WiredSim.layoutInput(model);
+    let r = await Backend.layout(input, mode, true);
     if (want !== mode) return;                 // switched again while this one ran
-    layout = r.layout;
+    if (!r.layout) {
+      badge.text("laying out…");
+      const sk = await Backend.layout(input, "skeleton");
+      if (want !== mode) return;
+      show(sk.layout, true);
+      badge.text(`routing every wire (first time ${mode === "map" ? "~15" : "~30"} s)…`);
+      r = await Backend.layout(input, mode);
+      if (want !== mode) return;
+    }
+    show(r.layout, false);
     badge.text(r.cached ? "layout from cache" : `layout ${r.ms} ms`);
+  }
+
+  function show(l, skeleton) {
+    layout = l;
+    svg.classed("skeleton", skeleton);
     devices = model.devices.map(d => ({ ...d, ...layout.devices[d.id], label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) }));
     for (const d of devices) {
       pinsOf[d.id] = d.pins.map(x => ({ ...x, ...layout.ports[x.id], label: fitText(WiredSim.pinLabel(x, d.connectors.length > 1), d.w / 2 - 10, 4.3) }));
       for (const id of [...d.connectors, ...d.pins.map(x => x.id), ...d.inside.flatMap(b => b.drawings)]) deviceOf[id] = d.id;
     }
-    const wire = (i, a, b, points) => {
-      const link = linkOf[a + "|" + b] || { colours: [], pages: [] };
-      return { id: i, a, b, link, d: "M" + points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(points) };
-    };
-    wires = [...layout.routes.map((r, i) => wire("r" + i, r.a, r.b, r.points)),
-             ...layout.cross.map((c, i) => wire("c" + i, c.a, c.b, elbow(c.a, c.b)))];
+    wires = layout.routes.map((r, i) => {
+      const link = linkOf[r.a + "|" + r.b] || { colours: [], pages: [] };
+      return { id: i, a: r.a, b: r.b, link, d: "M" + r.points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(r.points) };
+    });
     const clusters = Object.entries(layout.clusters);
     scene.select(".clusters").selectAll("rect").data(clusters, d => d[0]).join("rect")
       .attr("x", d => d[1].x).attr("y", d => d[1].y).attr("width", d => d[1].w).attr("height", d => d[1].h).attr("rx", 14);
@@ -112,7 +110,7 @@ const Canvas = (() => {
     shownWires.sort((a, b) => a[1] - b[1]);                   // coloured on top
     scene.select(".wires").selectAll("path").data(shownWires, d => d[0].id)
       .join("path").attr("d", d => d[0].d).style("stroke", d => d[1] ? d[0].colour : null)
-      .classed("cross", d => d[0].id[0] === "c").classed("on", d => d[1]).classed("sel", d => wireSel(d[0]))
+      .classed("on", d => d[1]).classed("sel", d => wireSel(d[0]))
       .order();
 
     scene.select(".devices").selectAll("g").data(shown, d => d.id)

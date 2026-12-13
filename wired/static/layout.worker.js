@@ -1,9 +1,8 @@
-/* Canvas layout: {id, type: "layout", input: WiredSim.layoutInput(model), mode} -> {id, ok, layout, cached, ms}.
-   mode "map": the whole car as one ELK layered graph. mode "regions": each page title's devices as a layered graph,
-   packed around a band of devices shared by many titles. Devices are nodes, pins are ports. Cached in IndexedDB by
-   layout version, mode and input hash. */
+/* Canvas layout: {id, type: "layout", input: WiredSim.layoutInput(model), mode, peek} -> {id, ok, layout, cached, ms}.
+   Modes "map", "regions" and "skeleton" (see elkLayout). Devices are nodes, pins are ports. Cached in IndexedDB by
+   layout version, mode and input hash; `peek` answers from the cache only ({layout: null} on a miss). */
 
-const LAYOUT_VERSION = 6;
+const LAYOUT_VERSION = 7;
 const PIN_GAP = 13, HEAD = 32, CHAR = 6.2, KEEP = 6;
 const OTHER = "(no system)";
 
@@ -45,43 +44,36 @@ function hash(s) {
 
 const group = (xs, key) => xs.reduce((m, x) => { const k = key(x); m.has(k) ? m.get(k).push(x) : m.set(k, [x]); return m; }, new Map());
 
-// regions: a device drawn under this many page titles goes in the shared band
+// regions: a device drawn under this many page titles goes in the shared region
 const HUB_TITLES = 3, SHARED = "Shared", GAP = 120;
-const clusterOf = (d, mode) => mode === "map" ? "" : d.titles.length >= HUB_TITLES ? SHARED : d.titles[0] || OTHER;
+const regionOf = d => d.titles.length >= HUB_TITLES ? SHARED : d.titles[0] || OTHER;
 
-/* each net as a star from its most upstream end (supply -> load -> ground; outputs before inputs), one star per
-   cluster; stars in different clusters joined hub to hub (`cross`, drawn by the viewer, not routed) */
-function wiring(input, mode) {
+/* each net as a star from its most upstream end (supply -> load -> ground; outputs before inputs). ELK routes the
+   edges leaving one port as one hyperedge, so wires from one pin share a trunk. `key` splits nets into separately
+   laid out groups (the skeleton's regions); edges across groups are left out. */
+function wiring(input, key) {
   const devOf = {}, dirOf = {};
   for (const d of input.devices) for (const pin of d.pins) { devOf[pin.id] = d; dirOf[pin.id] = pin.dir; }
   const score = e => devOf[e].rank * 4 + (dirOf[e] === "out" ? -1 : dirOf[e] === "in" ? 1 : 0);
-  const inner = new Map(), cross = [];
-  for (const ends of input.nets) {
-    const hubs = [];
-    for (const [c, es] of group(ends.filter(e => devOf[e]), e => clusterOf(devOf[e], mode))) {
+  const edges = new Map(), flow = {};
+  for (const ends of input.nets)
+    for (const [g, es] of group(ends.filter(e => devOf[e]), e => key(devOf[e]))) {
       es.sort((x, y) => score(x) - score(y) || (x < y ? -1 : 1));
-      hubs.push(es[0]);
       for (const o of es.slice(1)) {
         if (devOf[o] === devOf[es[0]]) continue;
-        const list = inner.get(c) || inner.set(c, []).get(c);
-        list.push({ id: `e${list.length}`, sources: [es[0]], targets: [o] });
+        const list = edges.get(g) || edges.set(g, []).get(g);
+        list.push({ id: `e${g}:${list.length}`, sources: [es[0]], targets: [o] });
+        flow[es[0]] = (flow[es[0]] || 0) + 1; flow[o] = (flow[o] || 0) - 1;
       }
     }
-    hubs.sort((x, y) => score(x) - score(y));
-    for (const h of hubs.slice(1)) cross.push({ a: hubs[0], b: h });
-  }
-  const flow = {};
-  const bump = (a, b) => { flow[a] = (flow[a] || 0) + 1; flow[b] = (flow[b] || 0) - 1; };
-  for (const list of inner.values()) for (const e of list) bump(e.sources[0], e.targets[0]);
-  for (const e of cross) bump(e.a, e.b);
-  return { inner, cross, flow };
+  return { edges, flow };
 }
 
 // ports placed here, in pin order below the name: ELK 0.12's FREE port constraints crash on the SRS cluster
-function deviceNode(d, flow, facing) {
+function deviceNode(d, flow) {
   const side = {}, n = { WEST: 0, EAST: 0 };
   for (const x of d.pins) {
-    const f = facing[x.id] || (x.dir === "in" ? -1 : x.dir === "out" ? 1 : flow[x.id] || 0);
+    const f = x.dir === "in" ? -1 : x.dir === "out" ? 1 : flow[x.id] || 0;
     if (f) n[side[x.id] = f > 0 ? "EAST" : "WEST"]++;
   }
   for (const x of d.pins) if (!side[x.id]) n[side[x.id] = n.WEST <= n.EAST ? "WEST" : "EAST"]++;
@@ -95,23 +87,42 @@ function deviceNode(d, flow, facing) {
   return { id: "D:" + d.id, width, height: HEAD + Math.max(row.WEST, row.EAST, 1) * PIN_GAP, layoutOptions: { "elk.portConstraints": "FIXED_POS" }, ports };
 }
 
-function clusterGraph(name, devices, edges, flow, facing) {
-  return {
-    id: "C:" + name,
-    layoutOptions: {
-      "elk.algorithm": "layered", "elk.direction": "RIGHT", "elk.edgeRouting": "ORTHOGONAL",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "70", "elk.spacing.nodeNode": "24", "elk.spacing.edgeEdge": "6",
-      "elk.layered.spacing.edgeNodeBetweenLayers": "14", "elk.padding": "[top=48,left=28,bottom=28,right=28]",
-      "elk.separateConnectedComponents": "true", "elk.spacing.componentComponent": "40", "elk.aspectRatio": "1.6",
-      // Brandes-Koepf spreads wide fan-outs (one J/B, sixty fuses) into a column 2x taller than wide
-      "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX", "elk.layered.thoroughness": "1",
-    },
-    children: devices.map(d => deviceNode(d, flow, facing)),
-    edges: edges.map(e => ({ id: e.id, sources: e.sources, targets: e.targets })),     // ELK writes into them
-  };
+const LAYERED = {
+  "elk.algorithm": "layered", "elk.direction": "RIGHT", "elk.edgeRouting": "ORTHOGONAL",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "70", "elk.spacing.nodeNode": "24", "elk.spacing.edgeEdge": "6",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "14", "elk.aspectRatio": "1.6",
+  // Brandes-Koepf spreads wide fan-outs (one J/B, sixty fuses) into a column 2x taller than wide
+  "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX", "elk.layered.thoroughness": "1",
+};
+const region = (name, devices, flow, edges = []) => ({
+  id: "C:" + name, layoutOptions: { ...LAYERED, "elk.padding": "[top=48,left=28,bottom=28,right=28]",
+    "elk.separateConnectedComponents": "true", "elk.spacing.componentComponent": "40" },
+  children: devices.map(d => deviceNode(d, flow)), edges,
+});
+
+/* map: the whole car as one layered graph. regions: page-title regions as nested boxes in one layered graph, every
+   wire routed (~30 s on the BRZ). skeleton: each region laid out alone and packed, wires inside regions only
+   (~1 s), shown while regions runs. */
+async function elkLayout(input, mode, elk) {
+  if (mode === "map") {
+    const { edges, flow } = wiring(input, () => "");
+    const g = await elk.layout({ id: "root", layoutOptions: { ...LAYERED, "elk.padding": "[top=40,left=40,bottom=40,right=40]",
+      "elk.separateConnectedComponents": "true" }, children: input.devices.map(d => deviceNode(d, flow)), edges: edges.get("") || [] });
+    return flatten(g, [{ id: "", x: 0, y: 0, children: g.children }], mode);
+  }
+  if (mode === "regions") {
+    const { edges, flow } = wiring(input, () => "");
+    const g = await elk.layout({ id: "root", layoutOptions: { ...LAYERED, "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+      "elk.padding": "[top=40,left=40,bottom=40,right=40]", "elk.spacing.nodeNode": "60" },
+      children: [...group(input.devices, regionOf)].map(([c, ds]) => region(c, ds, flow)), edges: edges.get("") || [] });
+    return flatten(g, g.children, mode);
+  }
+  const { edges, flow } = wiring(input, regionOf);
+  const boxes = await Promise.all([...group(input.devices, regionOf)].map(([c, ds]) => elk.layout(region(c, ds, flow, edges.get(c) || []))));
+  return flatten(pack(boxes), boxes, mode);
 }
 
-/* regions around the shared band: shelves above and below it, each region on the shorter side */
+/* skeleton: regions around the shared one, in shelves above and below it */
 function pack(boxes) {
   const hub = boxes.find(b => b.id === "C:" + SHARED), rest = boxes.filter(b => b !== hub).sort((a, b) => b.height - a.height);
   const area = boxes.reduce((s, b) => s + (b.width + GAP) * (b.height + GAP), 0);
@@ -140,37 +151,13 @@ function pack(boxes) {
   return { width: Math.max(...boxes.map(b => b.x + b.width)) + 40, height: Math.max(...boxes.map(b => b.y + b.height)) + 40 };
 }
 
-async function elkLayout(input, mode, elk) {
-  const { inner, cross, flow } = wiring(input, mode);
-  const clusters = [...group(input.devices, d => clusterOf(d, mode))];
-  const run = async facing => {
-    const boxes = await Promise.all(clusters.map(([c, ds]) => elk.layout(clusterGraph(c, ds, inner.get(c) || [], flow, facing))));
-    return { boxes, size: pack(boxes) };
-  };
-  let r = await run({});
-  // pins wired only to other clusters: once placed, turn each toward what it connects to and lay out again
-  if (cross.length) r = await run(facingSides(r.boxes, input, inner, cross));
-  return flatten(r.boxes, r.size, cross, mode);
-}
-
-function facingSides(boxes, input, inner, cross) {
-  const cx = {}, devOf = {};
-  for (const c of boxes) for (const n of c.children) cx[n.id.slice(2)] = c.x + n.x + n.width / 2;
-  for (const d of input.devices) for (const x of d.pins) devOf[x.id] = d.id;
-  const routed = new Set([...inner.values()].flat().flatMap(e => [e.sources[0], e.targets[0]]));
-  const vote = {};
-  for (const { a, b } of cross) {
-    vote[a] = (vote[a] || 0) + Math.sign(cx[devOf[b]] - cx[devOf[a]]);
-    vote[b] = (vote[b] || 0) + Math.sign(cx[devOf[a]] - cx[devOf[b]]);
-  }
-  const facing = {};
-  for (const [p, v] of Object.entries(vote)) if (v && !routed.has(p)) facing[p] = v;
-  return facing;
-}
-
-function flatten(boxes, size, cross, mode) {
-  const out = { version: LAYOUT_VERSION, mode, w: size.width, h: size.height, clusters: {}, devices: {}, ports: {}, routes: [], cross };
+/* absolute coordinates. `size`: the whole graph's {width, height} (and its root edges, routed by ELK across
+   regions); `boxes`: regions (an unnamed one for the map), each with its devices and the edges inside it */
+function flatten(size, boxes, mode) {
+  const out = { version: LAYOUT_VERSION, mode, w: size.width, h: size.height, clusters: {}, devices: {}, ports: {}, routes: [] };
   const round = v => Math.round(v);
+  const route = (e, dx, dy) => { for (const s of e.sections || [])
+    out.routes.push({ a: e.sources[0], b: e.targets[0], points: [s.startPoint, ...(s.bendPoints || []), s.endPoint].map(q => [round(dx + q.x), round(dy + q.y)]) }); };
   for (const c of boxes) {
     const name = c.id.slice(2);
     if (name) out.clusters[name] = { x: c.x, y: c.y, w: c.width, h: c.height };
@@ -180,16 +167,19 @@ function flatten(boxes, size, cross, mode) {
       for (const p of n.ports || [])
         out.ports[p.id] = { x: round(x + p.x + p.width / 2), y: round(y + p.y + p.height / 2), side: p.layoutOptions["elk.port.side"][0] };
     }
-    for (const e of c.edges || []) for (const s of e.sections || [])
-      out.routes.push({ a: e.sources[0], b: e.targets[0], points: [s.startPoint, ...(s.bendPoints || []), s.endPoint].map(q => [round(c.x + q.x), round(c.y + q.y)]) });
+    if (c !== size) for (const e of c.edges || []) route(e, c.x, c.y);
   }
+  const at = {};                                    // ELK gives a wire's points relative to its innermost container
+  for (const c of boxes) at[c.id] = c;
+  for (const e of size.edges || []) { const c = at[e.container]; route(e, c ? c.x : 0, c ? c.y : 0); }
   return out;
 }
 
-async function layout(input, mode) {
+async function layout(input, mode, peek) {
   const key = `v${LAYOUT_VERSION}:${mode}:${hash(JSON.stringify(input))}`;
   const hit = await cacheGet(key);
   if (hit) return { layout: hit, cached: true, ms: 0 };
+  if (peek) return { layout: null };
   const t = performance.now();
   const out = await elkLayout(input, mode, elk);
   out.key = key;
@@ -204,7 +194,10 @@ if (typeof importScripts === "function") {
   self.onmessage = ev => {
     const m = ev.data;
     if (m.type !== "layout") return;
-    queue = queue.then(() => layout(m.input, m.mode))
+    // a cache look-up doesn't wait behind a layout that's running
+    const run = () => layout(m.input, m.mode, m.peek);
+    const job = m.peek ? run() : (queue = queue.then(run));
+    job
       .then(r => self.postMessage({ id: m.id, ok: true, ...r }), e => self.postMessage({ id: m.id, ok: false, error: String((e && e.message) || e) }));
   };
 }
