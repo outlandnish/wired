@@ -132,12 +132,21 @@ const Canvas = (() => {
     const v = { x0, y0, x1, y1 };
     svg.classed("far", k < LOD.names).classed("focus", !!lit);
     summarised = new Set(Object.entries(layout.clusters).filter(([, c]) => c.w * k < SUMMARY_PX).map(([n]) => n));
+    // an open region: its name inside the top edge; a card: name and count on one line just above it. Largest regions
+    // first; a label that would overlap one already placed is left out (hovering the card still names it)
+    const placed = new Set(), taken = [];
+    for (const [n, c] of Object.entries(layout.clusters).sort((a, b) => b[1].w * b[1].h - a[1].w * a[1].h)) {
+      const card = summarised.has(n), w = Math.min(Math.max(c.w * k - 16, card ? 140 : 0), (n.length + (card ? 12 : 0)) * 7);
+      if (c.w * k < (card ? 12 : 64)) continue;
+      const r = { x: t.applyX(c.x), y: t.applyY(c.y) - (card ? 18 : 0), w, h: 18 };
+      if (taken.some(o => r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h)) continue;
+      taken.push(r); placed.add(n);
+    }
     labels.selectAll("div").classed("summary", d => summarised.has(d[0]))
-      .style("transform", d => `translate(${t.applyX(d[1].x)}px, ${t.applyY(d[1].y)}px)`)
-      .style("width", d => summarised.has(d[0]) ? `${d[1].w * k}px` : null).style("height", d => summarised.has(d[0]) ? `${d[1].h * k}px` : null)
-      .style("font-size", d => summarised.has(d[0]) ? `${Math.max(9, Math.min(18, d[1].w * k / 11))}px` : null)
-      .style("max-width", d => summarised.has(d[0]) ? null : `${d[1].w * k - 16}px`)
-      .style("display", d => d[1].w * k < 40 ? "none" : null);
+      .style("transform", d => summarised.has(d[0]) ? `translate(${t.applyX(d[1].x)}px, ${t.applyY(d[1].y)}px) translateY(-100%)`
+        : `translate(${t.applyX(d[1].x)}px, ${t.applyY(d[1].y)}px)`)
+      .style("max-width", d => `${Math.max(d[1].w * k - 16, summarised.has(d[0]) ? 140 : 0)}px`)
+      .style("display", d => placed.has(d[0]) ? null : "none");
     scene.select(".clusters").selectAll("rect").classed("summary", d => summarised.has(d[0]));
     const shown = devices.filter(d => visible(d, v) && !summarised.has(d.cluster));
     scene.select(".bundles").selectAll("line").data(k < LOD.wires ? bundles : [], d => d.id)
