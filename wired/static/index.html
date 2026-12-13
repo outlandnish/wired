@@ -481,7 +481,7 @@ function updateOptsBtn() {
 }
 function refreshAll() {
   runSim();
-  if (leftTab === "power" && !$("#q").value.trim()) setTimeout(renderPower, 0);
+  if (leftTab === "power" && !$("#q").value.trim()) setTimeout(() => $("#powerLive") ? renderPowerLive() : renderPower(), 0);
   if (leftTab === "systems" && mode === "canvas") renderCanvasSystems();
   if (mode === "canvas") Canvas.power(SIMRES);
   const keep = sel;
@@ -1056,20 +1056,42 @@ function inputsHTML() {
         </select></div>`;
     }).join("");
 }
+/* the Power tab: its controls (your car, power state, driver inputs) are drawn once and changed only by you, so an
+   open dropdown survives the simulation's refreshes (a blinking flasher re-runs it several times a second); what's
+   live is redrawn in place */
 function renderPower() {
   if (SIM && !SIMRES) runSim();
-  let h = tabsHTML() + configHTML() + `<div class="h">Power state</div><div class="card">
+  $("#left").innerHTML = tabsHTML() + configHTML() + `<div class="h">Power state</div><div class="card">
     <div class="seg2">${[["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"], ["RUN", "Running"]].map(([v, l]) =>
       `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.</div>
-    ${SIM && hasTiming() ? `<div class="sub" title="Blinking, lock pulses, the defogger timer and courtesy light delay follow this clock (assumed timings)">clock ${simNow().toFixed(1)} s since ${CLOCK.events.length ? "the first change" : "start"} · <span class="link" id="clockReset">restart</span></div>` : ""}</div>` + inputsHTML();
+    <div id="clock"></div></div>` + inputsHTML() + `<div id="powerLive"></div>`;
+  bindTabs();
+  $("#cfgEdit").onclick = e => { e.stopPropagation(); $("#optsPanel").classList.add("on"); renderOpts(); };
+  $("#left").querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => setInput(sl.dataset.in, sl.value));
+  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); renderPower(); };
+  $("#left").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => {
+    const v = b.dataset.pstate;
+    SIM = !!v; STATE = v || null;
+    try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
+    updateOptsBtn(); refreshAll(); renderPower(); pushView(true);
+  });
+  renderPowerLive();
+}
+function renderPowerLive() {
+  const box = $("#powerLive");
+  if (!box) return;
+  $("#clock").innerHTML = SIM && hasTiming() ? `<div class="sub" title="Blinking, lock pulses, the defogger timer and courtesy light delay follow this clock (assumed timings)">clock ${simNow().toFixed(1)} s since ${CLOCK.events.length ? "the first change" : "start"} · <span class="link" id="clockReset">restart</span></div>` : "";
+  if ($("#clockReset")) $("#clockReset").onclick = restartClock;
+  const open = new Map([...box.querySelectorAll("details[data-k]")].map(d => [d.dataset.k, d.open]));
+  let h = "";
   if (SIMRES) {
     const R = SIMRES;
     const relays = Object.keys(R.rel).filter(k => R.rel[k]).sort(byNum);
     h += `<div class="h">Relays energised (${relays.length})</div>` + relays.map(id =>
       `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(id.replace("RELAY:", ""))}</span><span class="sub">${esc(R.why[id] === "coil" ? (ecuOutputs().filter(o => o.relay === id && R.autoPins.has(o.driver)).map(o => (G.nodes[o.driver].func || o.driver)).join(", ") || "coil powered") : R.why[id])}</span></div>`).join("");
     const fuses = Object.values(G.components).filter(c => c.type === "fuse" && c.pins.some(p => R.live.has(p))).map(c => c.id).sort(byNum);
-    h += `<details><summary>Live fuses <span class="sub">(${fuses.length})</span></summary>${fuses.map(id =>
+    h += `<details data-k="fuses"><summary>Live fuses <span class="sub">(${fuses.length})</span></summary>${fuses.map(id =>
       `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(id.replace("FUSE:", ""))}</span><span class="sub">${esc(G.components[id].rating || "")}</span></div>`).join("")}</details>`;
     const { devices } = partGroups();
     const pow = [], dead = [];
@@ -1078,15 +1100,15 @@ function renderPower() {
       const p = pins.some(x => R.live.has(x)), g = pins.some(x => R.gnd.has(x));
       if (p && g) pow.push(name); else if (pins.some(x => /^(IG|B|\+B|BATT|ACC)/.test((G.nodes[x] || {}).func || ""))) dead.push(name);
     }
-    h += `<details open><summary>Powered devices <span class="sub">(${pow.length})</span></summary>${pow.sort(byNum).map(n =>
+    h += `<details open data-k="pow"><summary>Powered devices <span class="sub">(${pow.length})</span></summary>${pow.sort(byNum).map(n =>
       `<div class="item" data-dev="${esc(n)}"><span class="sub" style="color:var(--ink)">⚡ ${esc(n)}</span></div>`).join("")}</details>`;
     for (const bus of G.buses || []) {
       const on = bus.devices.filter(n => pow.includes(n)).length;
-      h += `<details ${bus.kind === "CAN" || bus.kind === "LIN" ? "open" : ""}><summary>${esc(bus.name)} <span class="sub">${esc(bus.lines.join("/"))} · ${on}/${bus.devices.length} powered</span></summary>${
+      h += `<details data-k="bus:${esc(bus.name)}" ${bus.kind === "CAN" || bus.kind === "LIN" ? "open" : ""}><summary>${esc(bus.name)} <span class="sub">${esc(bus.lines.join("/"))} · ${on}/${bus.devices.length} powered</span></summary>${
         bus.devices.map(n => { const p = pow.includes(n); return `<div class="item" data-dev="${esc(n)}"><span class="sub" style="color:${p ? "var(--ink)" : "var(--muted)"}">${p ? "●" : "○"} ${esc(n)}</span></div>`; }).join("")}</details>`;
     }
     const outs = ecuOutputs();
-    h += `<details open><summary>ECU outputs → relays <span class="sub">(${outs.length})</span></summary>${outs.map((o, i) => {
+    h += `<details open data-k="outs"><summary>ECU outputs → relays <span class="sub">(${outs.length})</span></summary>${outs.map((o, i) => {
       const dn = G.nodes[o.driver] || {}, on = !!OVR["drive:" + o.driver], en = R.rel[o.relay];
       return `<div class="item"><button class="nav trig ${on ? "on" : ""}" data-trig="${i}">${on ? esc(OVR["drive:" + o.driver]) : "trigger"}</button>
         <span class="code">${esc(o.driver)}${dn.func ? " " + esc(dn.func) : ""}</span><span class="sub">→ ${esc(o.relay.replace("RELAY:", ""))}${en ? " ⚡" : ""}</span></div>`;
@@ -1094,23 +1116,13 @@ function renderPower() {
   }
   const ov = Object.keys(OVR).length;
   if (ov) h += `<div class="card sub">${ov} manual override${ov > 1 ? "s" : ""}: ${esc(Object.entries(OVR).map(([k, v]) => `${k.replace(/#\d+$/, "").replace(/^drive:/, "")} ${v}`).join(", "))} · <span class="link" id="ovrReset2">reset</span></div>`;
-  $("#left").innerHTML = h;
-  bindTabs();
-  $("#cfgEdit").onclick = e => { e.stopPropagation(); $("#optsPanel").classList.add("on"); renderOpts(); };
-  $("#left").querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => setInput(sl.dataset.in, sl.value));
-  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); };
-  if ($("#clockReset")) $("#clockReset").onclick = restartClock;
-  $("#left").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => {
-    const v = b.dataset.pstate;
-    SIM = !!v; STATE = v || null;
-    try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
-    updateOptsBtn(); refreshAll(); renderPower(); pushView(true);
-  });
-  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
-  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
+  box.innerHTML = h;
+  box.querySelectorAll("details[data-k]").forEach(d => { if (open.has(d.dataset.k)) d.open = open.get(d.dataset.k); });
+  box.querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
+  box.querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
   const outsNow = ecuOutputs();
-  $("#left").querySelectorAll("[data-trig]").forEach(b => b.onclick = ev => { ev.stopPropagation(); trigger(outsNow[+b.dataset.trig]); renderPower(); });
-  if ($("#ovrReset2")) $("#ovrReset2").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); refreshAll(); renderPower(); };
+  box.querySelectorAll("[data-trig]").forEach(b => b.onclick = ev => { ev.stopPropagation(); trigger(outsNow[+b.dataset.trig]); renderPowerLive(); });
+  if ($("#ovrReset2")) $("#ovrReset2").onclick = () => { OVR = {}; try { localStorage.removeItem("wired-ovr"); } catch (e) {} updateOptsBtn(); refreshAll(); };
 }
 
 /* Parts: devices (ECM -> A33..A36), then fuses by box, relays, J/B, joints, grounds */
