@@ -795,7 +795,7 @@ function selectPin(nid, stay) {
   const onPage = n.at.find(a => a[0] === cur);
   if (SILENT) return;
   if (mode === "schem") { renderSchematic(n.connector || nid, nid); return; }
-  if (mode === "canvas") { Canvas.select(nid); return; }
+  if (mode === "canvas") { Canvas.select(nid, true); return; }
   if (!stay || !onPage) showPage((n.at.find(a => pgs.includes(a[0])) || n.at[0])[0]);
   else drawOverlay();
 }
@@ -853,7 +853,7 @@ function selectComp(id) {
   const first = c.pages[0];
   if (SILENT) { if (mode === "page") drawOverlay(); return; }
   if (mode === "schem") { renderSchematic(id, null); return; }
-  if (mode === "canvas") { Canvas.select(id); return; }
+  if (mode === "canvas") { Canvas.select(id, true); return; }
   if (!c.pages.includes(cur) && first) showPage(first); else drawOverlay();
 }
 
@@ -1391,7 +1391,7 @@ function selectDevice(name) {
   bindInsp();
   if (SILENT) return;
   if (mode === "schem") renderSchematic(codes[0], null);
-  else if (mode === "canvas") Canvas.select(codes[0]);
+  else if (mode === "canvas") Canvas.select(codes[0], true);
   else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
 }
 

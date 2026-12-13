@@ -2,7 +2,7 @@
    Canvas.mount(el, graph, {colour, onDevice, onPin}, mode); select(pinOrDeviceId); highlight(systemName | null). */
 const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
-  const MARGIN = 200, STUB = 18;
+  const MARGIN = 200, STUB = 18, FIT_PAD = 48, FIT_MAX = 1.5;
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
   let el, hooks, graph, model, layout, svg, scene, zoom, badge, labels;
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null, hover = null;
@@ -65,10 +65,17 @@ const Canvas = (() => {
     fit();
   }
 
-  function fit() {
-    const w = el.clientWidth, h = el.clientHeight, k = Math.min(w / layout.w, h / layout.h) * 0.95;
-    svg.call(zoom.transform, d3.zoomIdentity.translate((w - layout.w * k) / 2, (h - layout.h * k) / 2).scale(k));
+  function fit(b = { x: 0, y: 0, w: layout.w, h: layout.h }, animate = false) {
+    const W = el.clientWidth, H = el.clientHeight;
+    const k = Math.min((W - 2 * FIT_PAD) / Math.max(b.w, 1), (H - 2 * FIT_PAD) / Math.max(b.h, 1), FIT_MAX);
+    const to = d3.zoomIdentity.translate(W / 2 - (b.x + b.w / 2) * k, H / 2 - (b.y + b.h / 2) * k).scale(k);
+    (animate ? svg.transition().duration(450) : svg).call(zoom.transform, to);
   }
+  const union = bs => {
+    const x = Math.min(...bs.map(b => b.x)), y = Math.min(...bs.map(b => b.y));
+    return { x, y, w: Math.max(...bs.map(b => b.x + b.w)) - x, h: Math.max(...bs.map(b => b.y + b.h)) - y };
+  };
+  function fitTo(boxes) { if (boxes.length) fit(union(boxes), true); }
 
   function schedule() { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); }
 
@@ -119,14 +126,20 @@ const Canvas = (() => {
       .classed("on", d => d.id === selected).classed("lit", pinLit);
   }
 
-  function select(id) {
+  // zoom: frame the selection and its wires (from a click; refreshes keep the view)
+  function select(id, zoomTo = false) {
     selected = id;
     selectedDevice = deviceOf[id] || deviceOf[(graph.nodes[id] || {}).connector] || id;     // a block's pin: its device
     pinSelected = pinIds.has(id);
     schedule();
+    if (zoomTo && layout && id) fitTo([...devices.filter(d => d.id === selectedDevice), ...wires.filter(wireSel)]);
   }
   function setHover(h) { hover = h; schedule(); }
-  function highlight(name) { lit = name && systemOf[name] ? name : null; schedule(); }
+  function highlight(name) {
+    lit = name && systemOf[name] ? name : null;
+    schedule();
+    if (lit && layout) fitTo([...devices.filter(deviceLit), ...wires.filter(wireLit)]);
+  }
 
   return {
     mount, relayout, select, highlight,
