@@ -154,7 +154,7 @@
   #modal .about .tagline { color: var(--muted); margin: 0 0 12px; }
   #modal .about p { margin: 0 0 10px; line-height: 1.5; }
   #modal .about .warn { font-size: 12px; color: var(--muted); }
-  #modal .about dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 14px 0 6px; text-align: left; font-size: 12px; }
+  #modal .about dl { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 4px 12px; margin: 14px 0 6px; text-align: left; font-size: 12px; }
   #modal .about dt { color: var(--muted); }
   #modal .about dd { margin: 0; }
   #modal .about a { color: var(--sel); }
@@ -308,15 +308,10 @@ const ABOUT = `<div class="about"><svg viewBox="0 0 512 512" width="56" height="
 </svg>
   <div class="brand">wired<span>·</span></div>
   <p class="tagline">a car wiring diagram inspector</p>
-  <p>Turns a vehicle wiring diagram PDF into one connected graph: click any pin, connector, fuse, relay or ground
-    and see where it goes, across every page. Your PDF is read on your own device; nothing is uploaded.</p>
-  <p class="warn">A rapid prototype, tested only with Subaru BRZ / Toyota 86 diagrams. Check anything that matters
-    against the manual.</p>
+  <p class="warn">A prototype, tested only on BRZ / 86 diagrams. Expect bugs.</p>
   <dl>
     <dt>by</dt><dd><a href="https://outlandnish.com" target="_blank" rel="noopener">outlandnish</a></dd>
-    <dt>source</dt><dd><a href="https://github.com/outlandnish/wired" target="_blank" rel="noopener">github.com/outlandnish/wired</a> · AGPL-3.0</dd>
-    <dt>built with</dt><dd>PyMuPDF, Pyodide, elkjs, d3 and mini-racer
-      (<a href="https://github.com/outlandnish/wired/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">notices</a>)</dd>
+    <dt>source</dt><dd><a href="https://github.com/outlandnish/wired" target="_blank" rel="noopener">GitHub</a> · AGPL-3.0 · <a href="https://github.com/outlandnish/wired/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">credits</a></dd>
   </dl></div>`;
 function closeModal() { document.getElementById("modal").hidden = true; }
 document.getElementById("modal").onclick = e => { if (e.target.id === "modal" || e.target.closest(".mclose")) closeModal(); };
