@@ -72,6 +72,9 @@ def main(argv=None):
     mg.add_argument("--harness", default="A,B,C,L,d", help="harness letters that come from SWAP (default: the engine bay)")
     bd = sub.add_parser("boundary", help="a merged car's harness boundary: what doesn't line up")
     bd.add_argument("graph", nargs="?", default="out/merged/graph.json"); bd.add_argument("--all", action="store_true")
+    bd.add_argument("--answer", metavar="PIN=ANSWER", help="as-swap (wired like the engine bay's car), unused, "
+                    "as-drawn, or clear; saved with your decisions, then merged again")
+    bd.add_argument("--note", default="")
     mc = sub.add_parser("mcp", help="answer questions about the car from Claude Desktop / Claude Code (MCP, stdio)")
     mc.add_argument("graph", nargs="?", default="out/graph.json")
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
@@ -133,7 +136,10 @@ def main(argv=None):
         from .merge import main as merge_main
         merge_main(a.base, a.swap, a.out, a.harness)
     elif a.cmd == "boundary":
-        from .merge import print_boundary
+        from .merge import print_boundary, answer
+        if a.answer:
+            pin, _, what = a.answer.rpartition("=")
+            sys.exit(answer(a.graph, pin, what, a.note))
         print_boundary(a.graph, a.all)
     elif a.cmd == "mcp":
         from .mcp import main as mcp_main

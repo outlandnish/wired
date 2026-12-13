@@ -44,3 +44,13 @@ def test_engine_bay_from_the_swap_joined_at_the_joint():
     assert by["AD1-1"]["issue"] == "the signal at the engine bay end differs"
     assert by["AD1-2"]["issue"].startswith("the swapped harness has a wire here")
     assert g["merge"]["parts"]["dropped_from_base"] == ["A1"]
+
+
+def test_answer_as_swap_joins_what_the_swaps_body_had():
+    # the swap's own body wires joint pin AD1-2 to D1-1 (say, inside a J/B); the base's drawings show nothing there
+    swap = car("A2", "NEWSIG", extra_joint_wire=True)
+    swap["edges"].append({"a": "AD1-2", "b": "D1-1", "color": "W", "kind": "wire", "page": 5})
+    g = merge(car("A1", "OLD"), swap, log=lambda *a: None, answers={"AD1-2": {"answer": "as-swap"}})
+    assert ["AD1-2", "D1-1"] in g["merge"]["linked_by_answers"]
+    assert any(e.get("answer") == "as-swap" and {e["a"], e["b"]} == {"AD1-2", "D1-1"} for e in g["edges"])
+    assert next(r for r in g["merge"]["boundary"] if r["pin"] == "AD1-2")["answer"] == {"answer": "as-swap"}

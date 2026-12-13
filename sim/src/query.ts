@@ -420,7 +420,8 @@ export class Car {
       ...(m ? {
         harness_boundary: {
           about: `this car is ${m.base_publication || m.base} with the engine bay (harnesses ${m.harnesses.join(", ")}) from ${m.swap_publication || m.swap}; these are the pins where the swapped harness meets the body and doesn't line up`,
-          pins: m.boundary.filter((r: any) => r.issue),
+          pins: m.boundary.filter((r: any) => r.issue && !r.answer),
+          answered_by_owner: m.boundary.filter((r: any) => r.answer).map((r: any) => ({ pin: r.pin, answer: r.answer, was: r.issue })),
           colours_only: m.boundary.filter((r: any) => !r.issue).map((r: any) => ({ pin: r.pin, colours: r.colours })),
           engine_bay_parts_the_body_car_had_that_the_swap_doesnt: m.parts.dropped_from_base,
         },
@@ -437,7 +438,7 @@ export class Car {
       ...(this.G.merge ? { merged: {
         body_from: this.G.merge.base, engine_bay_from: this.G.merge.swap, harnesses_swapped: this.G.merge.harnesses,
         pages: `pages ${this.G.merge.page_offset} and up are the engine bay manual's (page 1052 is its page 52)`,
-        boundary_pins_to_check: this.G.merge.boundary.filter((r: any) => r.issue).length,
+        boundary_pins_to_check: this.G.merge.boundary.filter((r: any) => r.issue && !r.answer).length,
       } } : {}),
       counts: { parts: Object.keys(this.G.components).length, pins, wire_segments: this.G.edges.length, pages: Object.keys(this.G.pages).length },
       your_car: this.car, systems: this.systems().map(s => s.system),

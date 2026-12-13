@@ -217,7 +217,16 @@ def _side_of_run(g, touch, side):
 
 
 # ---------------------------------------------------------------- the merge
-def merge(base, swap, harness=BAY, log=print):
+ANSWERS = {
+    "as-swap": "wired like the engine bay's own car (the body side does what the other manual draws)",
+    "unused": "nothing is connected here on this car",
+    "as-drawn": "the body's drawings are right: nothing more is connected",
+}
+
+
+def merge(base, swap, harness=BAY, log=print, answers=None):
+    """answers: {pin: {"answer": "as-swap" | "unused" | "as-drawn", "note": "..."}}, your answers for boundary pins"""
+    answers = answers or {}
     swap = renumber(swap)
     rb, rs = runs(base), runs(swap)
     sb = sides(base, harness, rs=rb)
@@ -277,6 +286,21 @@ def merge(base, swap, harness=BAY, log=print):
     if "_joined_leads" in comps:
         comps["_joined_leads"]["map"] = jl
 
+    # your answers: "as-swap" joins the pin to what the swap's own body had there (a J/B cavity fed inside the box
+    # that the body's drawings don't show, because its harness didn't use it)
+    linked = []
+    for pin, a in answers.items():
+        if a.get("answer") != "as-swap" or pin not in nodes:
+            continue
+        for es, touch in skip_s:
+            if pin not in touch:
+                continue
+            for t in sorted(touch - {pin}):
+                if t in nodes and not any({e["a"], e["b"]} == {pin, t} for e in edges):
+                    edges.append({"a": pin, "b": t, "color": "", "kind": "internal", "page": swap["edges"][es[0]]["page"],
+                                  "path": [], "answer": "as-swap"})
+                    linked.append([pin, t])
+
     pages = dict(base["pages"]); pages.update(swap["pages"])
     for k in [k for k, v in pages.items()]:
         pages[k] = dict(pages[k], manual="swap" if int(k) >= OFFSET else "base")
@@ -314,7 +338,13 @@ def merge(base, swap, harness=BAY, log=print):
         "parts": {"from_swap": sorted(c for c in comps if ss.get(c)), "dropped_from_base": sorted(c for c in base["components"] if sb.get(c) and c not in comps)},
         "boundary": boundary(base, swap, sb, ss, drop_b, keep_b, keep_s, skip_s, harness),
         "pins_added_to_body_parts": sorted(added, key=_pin_key),
+        "answers": answers, "linked_by_answers": linked,
     }
+    for r in g["merge"]["boundary"]:
+        if r["pin"] in answers:
+            r["answer"] = answers[r["pin"]]
+    if linked:
+        log(f"your answers joined: {', '.join(a + ' - ' + b for a, b in linked)}")
     log(f"merged: {len(comps)} components ({len(g['merge']['parts']['from_swap'])} from {swap['source']}), "
         f"{len(edges)} edges; {len(g['merge']['boundary'])} boundary pins to check")
     return g
@@ -453,7 +483,9 @@ def _graph_for(path, out_root="out", log=print):
 
 def main(base, swap, out="out/merged", harness=",".join(BAY), log=print):
     hs = tuple(h.strip() for h in harness.split(",") if h.strip())
-    g = merge(_graph_for(base, log=log), _graph_for(swap, log=log), hs, log)
+    from .build import load_decisions
+    answers = load_decisions(base).get("swap_answers", {}) if base.endswith(".pdf") else {}
+    g = merge(_graph_for(base, log=log), _graph_for(swap, log=log), hs, log, answers)
     # as given (relative to the project, like the server's own PDF argument), so the folder can move
     g["merge"]["manuals"] = {"0": base if base.endswith(".pdf") else None,
                              str(OFFSET): swap if swap.endswith(".pdf") else None}
@@ -462,6 +494,33 @@ def main(base, swap, out="out/merged", harness=",".join(BAY), log=print):
         json.dump(g, f, separators=(",", ":"))
     log(f"wrote {out}/graph.json")
     return g
+
+
+def answer(graph_path, pin, what, note="", log=print):
+    """Record your answer for a boundary pin (in the body manual's decisions file) and merge again."""
+    with open(graph_path) as f:
+        m = json.load(f).get("merge") or {}
+    base, swap = (m.get("manuals") or {}).get("0"), (m.get("manuals") or {}).get(str(OFFSET))
+    if not base or not swap:
+        log("this car was merged from graph files; merge from the PDFs to keep answers")
+        return 1
+    if what not in ANSWERS and what != "clear":
+        log(f"answer one of: {', '.join(ANSWERS)}, clear")
+        return 1
+    from .build import decisions_path, load_decisions
+    d = load_decisions(base)
+    sa = d.setdefault("swap_answers", {})
+    if what == "clear":
+        sa.pop(pin, None)
+    else:
+        sa[pin] = {"answer": what, **({"note": note} if note else {})}
+    tmp = decisions_path(base) + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(d, f, indent=1, sort_keys=True)
+    os.replace(tmp, decisions_path(base))
+    log(f"{pin}: {what}{' (' + note + ')' if note else ''} -> {os.path.basename(decisions_path(base))}")
+    main(base, swap, os.path.dirname(graph_path) or ".", ",".join(m.get("harnesses", BAY)), log)
+    return 0
 
 
 def print_boundary(graph_path, everything=False):
@@ -475,7 +534,7 @@ def print_boundary(graph_path, everything=False):
     rows = [r for r in m["boundary"] if everything or r.get("issue")]
     by = defaultdict(list)
     for r in rows:
-        by[r.get("issue", "colours differ")].append(r)
+        by["answered" if r.get("answer") else r.get("issue", "colours differ")].append(r)
     short = lambda xs: ", ".join(xs[:3]) + (f" +{len(xs) - 3}" if len(xs) > 3 else "") if xs else "nothing"
     for issue, rs in sorted(by.items(), key=lambda kv: -len(kv[1])):
         print(f"\n{issue} ({len(rs)})")
@@ -486,8 +545,13 @@ def print_boundary(graph_path, everything=False):
             print(f"      body side: {short(r['body_side'])}")
             if r.get("swap_expected_body_side") is not None:
                 print(f"      the swap's own body had: {short(r['swap_expected_body_side'])}")
+            if r.get("answer"):
+                a = r["answer"]
+                print(f"      your answer: {a['answer']}{' (' + a['note'] + ')' if a.get('note') else ''}"
+                      f"{' - was: ' + r['issue'] if r.get('issue') else ''}")
             if r.get("colours"):
                 print(f"      colours: {' / '.join(r['colours']['base']) or '-'} -> {' / '.join(r['colours']['swap']) or '-'}")
+    print("\nanswer a pin with: wired boundary GRAPH --answer PIN=as-swap|unused|as-drawn [--note TEXT]")
     gone = m["parts"]["dropped_from_base"]
     if gone:
         print(f"\nengine bay parts the base car had that the swap doesn't ({len(gone)}): {', '.join(gone[:30])}")
