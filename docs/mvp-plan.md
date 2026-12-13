@@ -60,7 +60,7 @@ secondary "source" view.
 
 ## Status (2026-12-13)
 
-M0–M4 done, with these changes from the plan as written:
+M0–M7 done, with these changes from the plan as written:
 - Devices, not connectors; external pins only, internal blocks modelled in `inside` and de-duplicated across pages.
 - Regions layout routed by ELK end to end (~35 s first time, cached), with a skeleton while it runs; regions
   collapse to summary cards when zoomed out.

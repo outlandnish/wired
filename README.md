@@ -103,30 +103,33 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
   lists every device pin the circuit reaches, the wire colors, and the in-line/J/B connectors it passes through.
 - **Component view:** every pin with its destination, function and supply class, harness/ground location
   from the legend tables, and **in car**: where the part sits (see Locations below).
-- **Schematic view** (toggle in the toolbar): a diagram built from the graph that shows a component's
-  whole circuit in one place, across every page it appears on, with no page-hopping. Each pin is drawn as a tree:
-  - pin function labels (`PSW`, `ACP`, `CANH`) taken from the drawings;
-  - wire colors and the pages each wire is drawn on (click a page number to open that drawing);
-  - in-line connectors (harness joints `DA1-7`, J/B pins, junction connectors) as dashed boxes along the
-    wire, with hops inside one junction connector folded into a single box (`⇢2` shows the exit pin);
-  - **follow through devices** (off / 1 hop / 2 hops) continues past small point-to-point devices such as
-    switches, sensors, fuses and relays to where their other pins go. For example, A/C Amplifier `D19-2 PSW`
-    → `DA1-7` → Pressure Switch `A7-1 AC` ⇢ `A7-3 ACP` → ECM `A33-8 ACP`. Shared buses (CAN, power feeds)
-    aren't followed through;
-  - ground nets collapsed to one ground symbol listing the ground points.
-
-  Click any device to re-center the schematic on it; a small device (8 pins or fewer) shows all its pins with
-  the one you arrived on highlighted. **← Back**, the breadcrumb trail and your browser's back button retrace
-  your steps. Tick **all pins** to see every pin of a large ECU.
+- **Canvas view** (toggle in the toolbar): the whole car on one zoomable canvas, laid out automatically (elkjs,
+  in a Web Worker; ~35 s the first time, then cached in the browser).
+  - One box per device (the ECM's A33–A36 are one box) with its external pins only; blocks drawn inside a
+    device (the meter's diodes, LEDs, CPU) are modelled, de-duplicated across pages, not drawn as pins.
+    Relay and switch pins carry their role (`coil`, `COM`, `NO`, `NC`).
+  - Two layouts: **Subsystem regions** (each system's devices together, shared ones in a Shared region) and
+    **Connection map**. Every wire is routed; wires leaving one pin share a trunk, and a net that reaches
+    several pins of one device branches at a junction dot.
+  - Zoomed out, regions collapse to cards joined by bundles; zoom in or click a card to open them.
+  - Wires are grey until you point at or select something: the whole net then shows its real colours.
+  - **Systems** tab: pick a subsystem to highlight it; **Networks** opens a bus.
+  - Clicking a pin or device opens a **focused view** of just the devices and wires behind it: **Signal**
+    (its nets, followed once through switches and relays), **Power** (the feed from the battery through fuses
+    and relays) or **Bus** (CAN, LIN…). Devices show only the pins involved. **← Whole car** or Esc goes back.
+  - With a power state set (Power tab) live pins are red, grounded ones blue, live wires tinted, and devices
+    with no feed dimmed.
+  - **show on page** in the inspector opens the source drawing at that pin, marked.
 - **Vehicle options** (header): pick A/T or M/T, with or without Smart Entry, Automatic or Manual A/C, and
-  so on (19 options read from the manual), and wires for other variants are hidden from traces and schematics.
+  so on (19 options read from the manual), and wires for other variants are hidden from traces and the canvas.
   Wires carry their option tags (`(∗2)`, `(A/T)`, `(M/T)`), resolved through each page's `∗n :` legend, and
-  whole pages inherit their system's variant ("Starting (w/o Smart Entry & Start System)"). Schematic wires
-  show their condition in orange.
+  whole pages inherit their system's variant ("Starting (w/o Smart Entry & Start System)"); systems that don't
+  apply to your car are left out of the canvas's system list.
 - **Parts** tab: devices (e.g. ECM → A33, A34, A35, A36) and fuses (by box), relays, J/B connectors, joints
   and grounds. A device opens to every connector, each with its face and a pin table (pin, function, wire
   colour at the pin, where it goes).
-- **Power** tab, a virtual power-up: pick OFF / ACC / ON / START / Running and battery power is propagated through
+- **Power** tab, your car's state in one panel (its options, power state, driver inputs, overrides) and a
+  virtual power-up: pick OFF / ACC / ON / START / Running and battery power is propagated through
   fusible links, fuses, relay contacts and switch positions. Relays follow the power state or your override, and
   otherwise energise when their coil sees power and ground (repeated until nothing changes). It lists
   energised relays, live fuses, powered devices and which CAN nodes have power, draws live wires red on the
@@ -162,7 +165,8 @@ ids and pages to check. The viewer will use the same query layer, so it and Clau
     ACCD, HRLY…); any device pin can also be driven high or low by hand from its inspector.
   - **Driver inputs** and **body ECU rules**: see below.
 - Left panel browses pages by system (from the PDF bookmarks). Use `←`/`→` to change page and `/` to search.
-- Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`, and add `&view=schem` to open the schematic.
+- Deep links: `?comp=RELAY:HORN`, `?pin=A49-2`, `?page=302`; the canvas keeps its view in the address bar
+  (`?view=canvas&focus=A33-1&fview=power&state=ON`), so links share a view and Back steps back through it.
 
 **CLI**
 ```
@@ -335,8 +339,8 @@ Components whose connections depend on state are read from their symbols (`wired
 
 In the inspector, a component's **Behaviour** panel shows the coil, contacts, drivers or position table, with
 controls to set any relay (auto / energised / at rest), key position or switch position.
-**Vehicle options → Ignition / power state** picks a state; the schematic then follows a relay or switch only
-through the contacts closed in that state, and labels each internal path ("when energised", "ON/START").
+The **Power** tab's power state drives them: the simulation (and the canvas's live pins) follows a relay or
+switch only through the contacts closed in that state.
 `wired query out/graph.json D55` prints the position table.
 
 ## Locations (sections F, G, I)
