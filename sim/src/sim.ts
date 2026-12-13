@@ -14,7 +14,8 @@
    - ECU outputs: the power chart's (push-start ACC / IG relays, ECM main relays), the repair manual's per-state
      readings (graph.ecu_rules) and the body ECU's assumed reactions (graph.ecu_logic). */
 
-type Dict<T> = { [k: string]: T };
+import { Dict, PASS, num } from "./util";
+
 // the graph is wired/build.py's graph.json; only the fields the simulation reads are typed
 export interface Graph {
   nodes: Dict<any>;
@@ -55,7 +56,6 @@ export interface Result {
   iterations: number;
 }
 
-const PASS = new Set(["jb", "joint", "junction"]);
 const KEYPOS: Dict<string> = { OFF: "LOCK", ACC: "ACC", ON: "ON", START: "START", RUN: "ON" };
 const REST = /^(off|free|lock)$/i;
 
@@ -101,7 +101,6 @@ function findEcuOutputs(G: Graph): EcuOutput[] {
       }
     }
   }
-  const num = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
   return out.sort((a, b) => num(a.relay, b.relay) || num(a.driver, b.driver));
 }
 

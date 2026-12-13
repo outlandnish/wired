@@ -6,12 +6,9 @@
    ECU / flasher rules wired/logic.py adds where the manuals don't say), or "your answer" (a decision you made). */
 
 import { Graph, Model, Config, model, simulate, protects, edgeOK, ecuOutputs } from "./sim";
+import { Dict, PASS, num, uniq, splitSystems } from "./util";
 
-type Dict<T> = { [k: string]: T };
-const PASS = new Set(["jb", "joint", "junction"]);
 const STATES = ["OFF", "ACC", "ON", "START", "RUN"];
-const num = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
-const uniq = <T>(xs: T[]) => [...new Set(xs)];
 
 export interface Scenario {
   state?: string | null;           // OFF / ACC / ON / START / RUN
@@ -115,7 +112,7 @@ export class Car {
   systems() {
     const by: Dict<number[]> = {};
     for (const [p, pg] of Object.entries(this.G.pages || {}) as [string, any][])
-      for (const s of (pg.system || "").split(" / ").filter(Boolean)) (by[s] = by[s] || []).push(+p);
+      for (const s of splitSystems(pg.system)) (by[s] = by[s] || []).push(+p);
     return Object.entries(by).sort(([a], [b]) => a.localeCompare(b)).map(([system, pages]) => ({ system, pages: pages.sort((a, b) => a - b) }));
   }
   system(name: string) {
@@ -180,7 +177,7 @@ export class Car {
     if (c.box) out.box = c.box;
     if (c.where) out.location = c.where.map((w: any) => [w.area, w.what, w.box].filter(Boolean).join(" · "));
     if (c.fed_from) out.fed_from = c.fed_from.map((f: any) => f.name);
-    if (c.powers_pages) out.powers_systems = uniq(c.powers_pages.flatMap((p: number) => ((this.G.pages[p] || {}).system || "").split(" / ")).filter(Boolean));
+    if (c.powers_pages) out.powers_systems = uniq(c.powers_pages.flatMap((p: number) => splitSystems((this.G.pages[p] || {}).system)));
     if (c.behavior) out.behaviour = this.behaviour(c);
     out.pages = c.pages;
     if (c.name && devs[c.name] && devs[c.name].length > 1) out.device = { name: c.name, connectors: devs[c.name] };

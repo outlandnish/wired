@@ -132,3 +132,10 @@ def protects(graph, fuse, options=None, inputs=None, states=None):
     """What loses its feed when `fuse` blows: {"states": {state: [pins]}, "parts": {component: [states]}}."""
     return _Engine.of(graph).call("protectsJSON", {"options": options or {}, "inputs": inputs or {}}, fuse,
                                   states or ["OFF", "ACC", "ON", "RUN"])
+
+
+def canvas_model(graph):
+    """The viewer's canvas model (sim/src/canvas.ts): {"systems", "parts", "links", "nets"}."""
+    e = _Engine.of(graph)
+    with e._lock:
+        return json.loads(e.ctx.eval("WiredSim.canvasModelJSON(M.G)"))

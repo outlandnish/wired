@@ -2,3 +2,5 @@ export { model, simulate, simulateJSON, protects, protectsJSON, timedGates, ecuO
 export type { Graph, Config, Result, Model, EcuOutput, Protects, Timeline } from "./sim";
 export { Car, car } from "./query";
 export type { Scenario } from "./query";
+export { canvasModel, canvasModelJSON } from "./canvas";
+export type { CanvasModel, CanvasSystem, CanvasPart, CanvasPin, CanvasLink, CanvasNet } from "./canvas";
