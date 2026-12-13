@@ -136,12 +136,16 @@
   .cv .pin.on circle { fill: var(--accent); r: 4px; }
   .item[data-lit] .sub, .item[data-bus] .sub { flex-shrink: 0; margin-left: auto; }
   h2 .onpage { font: 12px -apple-system, BlinkMacSystemFont, sans-serif; }
-  #modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.35); }
+  #modal { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.35); }
   #modal[hidden] { display: none; }
   #modal .mbox { position: relative; width: min(460px, 92vw); max-height: 80vh; overflow: auto; padding: 14px 4px 8px;
     background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
   #modal h3 { margin: 0 14px 4px; font-size: 15px; }
   #modal .mclose { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: var(--muted); font-size: 20px; cursor: pointer; }
+  #credit { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 55; padding: 3px 10px;
+    font-size: 11px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; }
+  #credit a { color: var(--ink); text-decoration: none; font-weight: 600; }
+  #credit a:hover { color: var(--accent); }
   .cvstatus { position: absolute; left: 12px; bottom: 10px; font-size: 11px; color: var(--muted); pointer-events: none; }
   .sw-out { fill: none; stroke: var(--ink); stroke-opacity: .55; stroke-width: 5.2; }
   .sw-in { fill: none; stroke-width: 3.2; }
@@ -251,6 +255,7 @@
       <button class="icon" id="zout" title="Zoom out"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg></button><button class="icon" id="zin" title="Zoom in"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6M11 8v6"/></svg></button><button class="icon" id="zfit" title="Fit"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>
   </section>
 </main>
+<div id="credit">an <a href="https://outlandnish.com" target="_blank" rel="noopener">outlandnish</a> project</div>
 <div id="modal" hidden><div class="mbox"><button class="mclose" title="Close">×</button><div class="mbody"></div></div></div>
 <script src="d3.min.js"></script>
 <script src="sim.js"></script>
