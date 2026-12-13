@@ -346,7 +346,8 @@ def merge(base, swap, harness=BAY, log=print, answers=None):
     if linked:
         log(f"your answers joined: {', '.join(a + ' - ' + b for a, b in linked)}")
     log(f"merged: {len(comps)} components ({len(g['merge']['parts']['from_swap'])} from {swap['source']}), "
-        f"{len(edges)} edges; {len(g['merge']['boundary'])} boundary pins to check")
+        f"{len(edges)} edges; {sum(1 for r in g['merge']['boundary'] if r.get('issue') and not r.get('answer'))} boundary "
+        f"pins to check ({sum(1 for r in g['merge']['boundary'] if r.get('answer'))} answered)")
     return g
 
 
