@@ -217,3 +217,33 @@ def test_brz_pin_labels(brz):
         shown = json.loads(e.ctx.eval("JSON.stringify(WiredSim.canvasModel(M.G).devices.flatMap(d => "
                                       "d.pins.map(x => WiredSim.pinLabel(x, d.connectors.length > 1))))"))
     assert not [s for s in shown if "*" in s]
+
+
+def test_brz_focused_views(brz):
+    import json
+    from wired.sim import _Engine
+    g, _ = brz
+    e = _Engine.of(g)
+
+    def focus(seed, view):
+        with e._lock:
+            return json.loads(e.ctx.eval(f"(() => {{ const m = WiredSim.canvasModel(M.G), car = WiredSim.car(M.G);"
+                                         f"return JSON.stringify(WiredSim.focusInput(m, car, {json.dumps(seed)}, {json.dumps(view)})); }})()"))
+
+    names = lambda f: {d["name"] for d in f["input"]["devices"]}
+    # power: battery -> MAIN fuse -> EFI(CTRL) fuse -> EFI MAIN1 relay -> the ECM's +B2
+    p = focus("A33-1", "power")
+    assert names(p) == {"Battery", "MAIN fuse", "EFI(CTRL) fuse", "EFI MAIN1 relay", "ECM"}
+    ecm = next(d for d in p["input"]["devices"] if d["name"] == "ECM")
+    assert len(ecm["pins"]) < 10 and ecm["more"] > 90               # only the pins involved
+    # bus: CAN's devices and its CANH / CANL pins only
+    b = focus("CAN", "bus")
+    can = next(x for x in g["buses"] if x["name"] == "CAN")
+    assert set(can["devices"]) <= names(b)
+    assert {p["id"] for d in b["input"]["devices"] for p in d["pins"]} <= set(can["pins"]) | set(can.get("odd", []))
+    # signal: the ECM's IMO line to the certification ECU and the ID code box
+    s = focus("A35-25", "signal")
+    assert {"ECM", "Certification ECU Assembly", "ID Code Box"} <= names(s) and "Immobiliser" in s["buses"]
+    for f in (p, b, s):                                       # every net is drawn between pins that are shown
+        shown = {x["id"] for d in f["input"]["devices"] for x in d["pins"]}
+        assert all(set(n) <= shown and len(n) > 1 for n in f["input"]["nets"])

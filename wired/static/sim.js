@@ -27,7 +27,9 @@ var WiredSim = (() => {
     car: () => car,
     ecuOutputs: () => ecuOutputs,
     edgeOK: () => edgeOK,
+    focusInput: () => focusInput,
     inputOverrides: () => inputOverrides,
+    layoutDevice: () => layoutDevice,
     layoutInput: () => layoutInput,
     model: () => model,
     pinLabel: () => pinLabel,
@@ -747,6 +749,7 @@ var WiredSim = (() => {
         pin: id,
         unit: this.unitOf(id),
         from: "battery",
+        source: found,
         through: chain.filter((h) => !["junction"].includes((this.comp(h.part) || {}).type)),
         live_in: live,
         supply: this.supply()[id],
@@ -1199,19 +1202,20 @@ var WiredSim = (() => {
   }
   var RANK = { fuse: 0, relay: 1, ground: 3 };
   function layoutInput(m) {
-    return {
-      devices: m.devices.map((d) => {
-        var _a;
-        return {
-          id: d.id,
-          name: d.name,
-          titles: d.titles,
-          rank: (_a = RANK[d.type]) != null ? _a : 2,
-          pins: d.pins.map((x) => ({ id: x.id, label: pinLabel(x, d.connectors.length > 1), ...x.dir ? { dir: x.dir } : {} }))
-        };
-      }),
-      nets: m.nets.filter((n) => n.ends.length > 1).map((n) => n.ends)
+    return { devices: m.devices.map((d) => layoutDevice(d)), nets: m.nets.filter((n) => n.ends.length > 1).map((n) => n.ends) };
+  }
+  function layoutDevice(d, only) {
+    var _a;
+    const pins = only ? d.pins.filter((x) => only.has(x.id)) : d.pins;
+    const out = {
+      id: d.id,
+      name: d.name,
+      titles: d.titles,
+      rank: (_a = RANK[d.type]) != null ? _a : 2,
+      pins: pins.map((x) => ({ id: x.id, label: pinLabel(x, d.connectors.length > 1), ...x.dir ? { dir: x.dir } : {} }))
     };
+    if (pins.length < d.pins.length) out.more = d.pins.length - pins.length;
+    return out;
   }
   function roleOf(b, pin) {
     if (!b) return "";
@@ -1229,6 +1233,77 @@ var WiredSim = (() => {
   }
   function canvasModelJSON(G) {
     return JSON.stringify(canvasModel(G));
+  }
+
+  // src/focus.ts
+  function focusInput(m, car2, seed, view, hops = 1) {
+    const devOf = {}, netsOf = {}, byId = {};
+    for (const d of m.devices) {
+      byId[d.id] = d;
+      for (const x of d.pins) devOf[x.id] = d.id;
+    }
+    const nets = m.nets.filter((n) => n.ends.length > 1).map((n) => n.ends);
+    nets.forEach((ends, i) => ends.forEach((p) => (netsOf[p] = netsOf[p] || []).push(i)));
+    const isDevice = !!byId[seed], seedPins = isDevice ? byId[seed].pins.map((x) => x.id) : devOf[seed] ? [seed] : [];
+    const buses = (car2.G.buses || []).filter((b) => (b.pins || []).some((p) => seedPins.includes(p)) || b.name === seed).map((b) => b.name);
+    const pins = /* @__PURE__ */ new Set(), used = /* @__PURE__ */ new Set();
+    const take = (i, keep = () => true) => {
+      const ends = nets[i].filter(keep);
+      if (ends.length < 2 && !ends.some((p) => pins.has(p))) return;
+      used.add(i);
+      ends.forEach((p) => pins.add(p));
+    };
+    let title = "";
+    if (view === "bus") {
+      const bus = (car2.G.buses || []).find((b) => b.name === seed) || (car2.G.buses || []).find((b) => buses.includes(b.name));
+      if (bus) {
+        const on = new Set([...bus.pins, ...bus.odd || []].filter((p) => devOf[p]));
+        on.forEach((p) => pins.add(p));
+        on.forEach((p) => (netsOf[p] || []).forEach((i) => take(i, (q) => on.has(q))));
+        title = `${bus.name} \xB7 ${(bus.lines || []).join(" / ")} \xB7 ${bus.devices.length} devices`;
+      }
+    } else if (view === "power") {
+      const chain = new Set(devOf[seed] ? [devOf[seed]] : isDevice ? [seed] : []);
+      const fed = seedPins.filter((p) => car2.supply()[p]).slice(0, 8);
+      for (const p of fed) {
+        const f = car2.feed(p);
+        if (f.source && devOf[f.source]) chain.add(devOf[f.source]);
+        for (const h of f.through || []) {
+          const d = m.devices.find((x) => x.connectors.includes(h.part));
+          if (d) chain.add(d.id);
+        }
+      }
+      const seedSet = new Set(seedPins), fedSet = new Set(fed);
+      nets.forEach((ends, i) => {
+        if (new Set(ends.map((p) => devOf[p]).filter((d) => chain.has(d))).size < 2) return;
+        if (ends.some((p) => seedSet.has(p)) && !ends.some((p) => fedSet.has(p))) return;
+        take(i, (p) => chain.has(devOf[p]) && (!seedSet.has(p) || fedSet.has(p)));
+      });
+      title = `Power to ${isDevice ? seed : seed + " " + (byId[devOf[seed]] || {}).name}`;
+    } else {
+      let frontier = seedPins;
+      for (let h = 0; h <= hops && frontier.length; h++) {
+        const before = new Set(pins);
+        frontier.forEach((p) => {
+          pins.add(p);
+          (netsOf[p] || []).forEach((i) => take(i));
+        });
+        if (h === hops) break;
+        frontier = [...pins].filter((p) => !before.has(p) && !seedPins.includes(p)).flatMap((p) => {
+          const n = car2.node(p) || {};
+          return car2.through(n.connector, p).map((o) => o.pin);
+        }).filter((p) => devOf[p] && !pins.has(p));
+      }
+      title = isDevice ? `Signals of ${seed}` : `Signal from ${seed} ${(byId[devOf[seed]] || {}).name || ""}`;
+    }
+    if (!isDevice && devOf[seed]) pins.add(seed);
+    const devices = uniq([...pins].map((p) => devOf[p]).filter(Boolean));
+    return {
+      input: { devices: devices.map((d) => layoutDevice(byId[d], pins)), nets: [...used].sort((a, b) => a - b).map((i) => nets[i].filter((p) => pins.has(p))) },
+      title: title.trim(),
+      view,
+      buses
+    };
   }
   return __toCommonJS(index_exports);
 })();

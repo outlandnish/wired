@@ -1,10 +1,11 @@
 /* The whole-car canvas: WiredSim.canvasModel laid out by layout.worker.js, drawn as SVG with d3.
-   Canvas.mount(el, graph, {colour, onDevice, onPin}, mode); select(pinOrDeviceId); highlight(systemName | null). */
+   Canvas.mount(el, graph, {colour, onDevice, onPin, onFocus}, mode); select(pinOrDeviceId); highlight(systemName | null);
+   focus(seed, view) / unfocus(): a focused view of one signal, power feed or bus. */
 const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
   const MARGIN = 200, FIT_PAD = 48, FIT_MAX = 1.5, SUMMARY_PX = 320;     // a region narrower on screen: a summary card
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
-  let el, hooks, graph, model, input, layout, svg, scene, zoom, badge, labels;
+  let el, hooks, graph, model, car, input, mainLayout, focused = null, layout, svg, scene, zoom, badge, labels;
   let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
   let pinNets = {}, devPins = {}, devices = [], wires = [], junctions = [], bundles = [], summarised = new Set(), pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
@@ -15,13 +16,19 @@ const Canvas = (() => {
   };
   async function mount(target, g, h, mode) {
     el = target; hooks = h; graph = g;
+    progress(STEPS[0]);
+    await new Promise(requestAnimationFrame);                 // let it show before the model blocks the page
     model = WiredSim.canvasModel(g);
     for (const l of model.links) linkOf[l.a + "|" + l.b] = linkOf[l.b + "|" + l.a] = l;
     for (const s of model.systems) systemOf[s.name] = { devices: new Set(s.devices), pages: new Set(s.pages) };
     pinIds = new Set(model.devices.flatMap(d => d.pins.map(x => x.id)));
     input = WiredSim.layoutInput(model);
     input.nets.forEach((ends, i) => ends.forEach(p => (pinNets[p] ||= []).push(i)));      // the worker's net numbers
-    for (const d of model.devices) devPins[d.id] = d.pins.map(x => x.id);
+    for (const d of model.devices) {
+      devPins[d.id] = d.pins.map(x => x.id);
+      for (const id of [...d.connectors, ...d.pins.map(x => x.id), ...d.inside.flatMap(b => b.drawings)]) deviceOf[id] = d.id;
+    }
+    car = WiredSim.car(g);
     badge = d3.select(el).append("div").attr("class", "cvstatus");
     svg = d3.select(el).insert("svg", ".cvstatus").attr("class", "cv");
     scene = svg.append("g");
@@ -35,6 +42,16 @@ const Canvas = (() => {
     Backend.layout(input, mode === "map" ? "regions" : "map").catch(() => {});     // warm the other mode's cache
   }
 
+  /* loading steps: done ones ticked, the current one spinning (ELK reports no progress within a step) */
+  const STEPS = ["Reading the wiring", "Placing devices", "Routing every wire"];
+  function progress(step) {
+    const box = d3.select(el).selectAll(".cvprogress").data(step ? [0] : []).join("div").attr("class", "cvprogress");
+    const at = STEPS.indexOf(step);
+    box.selectAll("div").data(STEPS).join("div")
+      .attr("class", (d, i) => i < at ? "done" : i === at ? "now" : "todo")
+      .html((d, i) => `<span class="mark"></span>${d}${i === STEPS.length - 1 && i === at ? " <small>(first time only)</small>" : ""}`);
+  }
+
   let want = null;
   // cached: show it. Otherwise show the skeleton (regions laid out alone, ~1 s) until every wire is routed.
   async function relayout(mode) {
@@ -42,31 +59,62 @@ const Canvas = (() => {
     let r = await Backend.layout(input, mode, true);
     if (want !== mode) return;                 // switched again while this one ran
     if (!r.layout) {
-      badge.text("laying out…");
+      progress(STEPS[1]);
       const sk = await Backend.layout(input, "skeleton");
       if (want !== mode) return;
       show(sk.layout, true);
-      badge.text(`routing every wire (first time ${mode === "map" ? "~15" : "~30"} s)…`);
+      progress(STEPS[2]);
       r = await Backend.layout(input, mode);
       if (want !== mode) return;
     }
+    progress(null);
+    mainLayout = r.layout;
+    focused = null;
+    hooks.onFocus(null);
     show(r.layout, false);
     badge.text(r.cached ? "layout from cache" : `layout ${r.ms} ms`);
   }
 
+  /* a focused view: only the devices and wires behind one signal, power feed or bus, laid out on their own.
+     seed: a pin, a device or connector, or a bus name */
+  async function focus(seed, view = focused && focused.view !== "bus" ? focused.view : "signal") {
+    if (!mainLayout) return;
+    const isBus = (graph.buses || []).some(b => b.name === seed);
+    const id = isBus || pinIds.has(seed) ? seed : deviceOf[seed] || deviceOf[(graph.nodes[seed] || {}).connector] || seed;
+    const f = WiredSim.focusInput(model, car, id, isBus ? "bus" : view);
+    if (!f.input.devices.length) return;
+    const r = await Backend.layout(f.input, "focus");
+    focused = { seed: id, view: f.view, title: f.title, buses: f.buses, isBus };
+    hooks.onFocus(focused);
+    selected = selectedDevice = null; selNets = new Set();
+    show(r.layout, false);
+    const alone = f.view === "power" && f.input.devices.length === 1;
+    badge.text(alone ? "no feed from the battery: a signal, sensor or ground pin" : `${f.input.devices.length} devices · layout ${r.ms} ms`);
+    if (!isBus) select(id);
+  }
+  function unfocus() {
+    if (!focused) return;
+    const seed = focused.seed;
+    focused = null;
+    hooks.onFocus(null);
+    show(mainLayout, false);
+    if (!(graph.buses || []).some(b => b.name === seed)) select(seed, true);
+  }
+
   function show(l, skeleton) {
     layout = l;
+    hoverNets = new Set();
     svg.classed("skeleton", skeleton);
-    devices = model.devices.map(d => {
-      const top = d.pins.some(x => layout.ports[x.id].side === "N") ? layout.band : 0;      // pins along the top: name below them
-      return { ...d, ...layout.devices[d.id], top, label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) };
+    devices = model.devices.filter(d => layout.devices[d.id]).map(d => {
+      const pins = d.pins.filter(x => layout.ports[x.id]);
+      const top = pins.some(x => layout.ports[x.id].side === "N") ? layout.band : 0;      // pins along the top: name below them
+      return { ...d, ...layout.devices[d.id], pins, more: d.pins.length - pins.length, top, label: fitText(d.name, layout.devices[d.id].w - 12, 4.6) };
     });
     for (const d of devices) {
       pinsOf[d.id] = d.pins.map(x => {
         const port = layout.ports[x.id], room = port.side === "N" || port.side === "S" ? layout.band - 8 : d.w / 2 - 10;
         return { ...x, ...port, label: fitText(WiredSim.pinLabel(x, d.connectors.length > 1), room, 4.3) };
       });
-      for (const id of [...d.connectors, ...d.pins.map(x => x.id), ...d.inside.flatMap(b => b.drawings)]) deviceOf[id] = d.id;
     }
     // a junction stands for the pins it branches to
     const pinsAt = id => layout.junctions[id] ? layout.junctions[id].pins : [id];
@@ -111,9 +159,9 @@ const Canvas = (() => {
   // a wire is on a net of the pin, or of any pin of the device (every branch, past junctions and hubs)
   const netsOf = (id, isPin) => !id ? new Set() : new Set((isPin ? [id] : (devPins[id] || [])).flatMap(p => pinNets[p] || []));
   let selNets = new Set(), hoverNets = new Set();
-  const wireSel = w => selNets.has(w.net);
+  const wireSel = w => !focused && selNets.has(w.net);         // a focused view numbers its own nets
   // idle wires are one quiet grey; selection, hover and a highlighted subsystem show their real colours
-  const coloured = w => wireSel(w) || hoverNets.has(w.net) || (!!lit && wireLit(w));
+  const coloured = w => !!focused || wireSel(w) || hoverNets.has(w.net) || (!!lit && wireLit(w));
 
   /* wires between regions, counted by net: the overview's bundles */
   function regionBundles() {
@@ -169,6 +217,7 @@ const Canvas = (() => {
         .call(g => g.append("rect").attr("x", d => d.x).attr("y", d => d.y).attr("width", d => d.w).attr("height", d => d.h).attr("rx", 3))
         .call(g => g.append("text").attr("class", "name").attr("x", d => d.x + 6).attr("y", d => d.y + d.top + 14).text(d => d.label))
         .call(g => g.append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + d.top + 25).text(d => fitText(d.connectors.join(" "), d.w - 12, 5.4)))
+        .call(g => g.filter(d => d.more > 0).append("text").attr("class", "conn").attr("x", d => d.x + 6).attr("y", d => d.y + d.h - 5).text(d => `+${d.more} more pins`))
         .on("click", (ev, d) => { ev.stopPropagation(); hooks.onDevice(d); })
         .on("mouseenter", (ev, d) => setHover({ id: d.id, pin: false })).on("mouseleave", () => setHover(null)))
       .classed("on", d => d.id === selectedDevice).classed("lit", deviceLit);
@@ -202,7 +251,8 @@ const Canvas = (() => {
   }
 
   return {
-    mount, relayout, select, highlight,
+    mount, relayout, select, highlight, focus, unfocus,
+    get focused() { return focused; },
     get systems() { return model ? model.systems : []; },
     get highlighted() { return lit; },
   };

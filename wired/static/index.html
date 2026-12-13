@@ -113,10 +113,21 @@
   .cv .pin circle { fill: var(--muted); cursor: pointer; }
   .cv .pin text { font: 7px var(--mono); fill: var(--ink); pointer-events: none; }
   .cv .pin.on circle { fill: var(--accent); r: 4px; }
-  .item[data-lit] .sub { flex-shrink: 0; margin-left: auto; }
+  .item[data-lit] .sub, .item[data-bus] .sub { flex-shrink: 0; margin-left: auto; }
+  #cvTitle { color: var(--muted); }
   #cvLit .chip { display: inline-flex; gap: 4px; align-items: center; padding: 1px 4px 1px 8px; border-radius: 10px;
     background: var(--accent-soft); color: var(--ink); font-size: 12px; }
   #cvLit .chip button { border: 0 !important; background: none !important; padding: 0 4px !important; }
+  .cvprogress { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); padding: 10px 16px; z-index: 3;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.12); font-size: 12px; }
+  .cvprogress div { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+  .cvprogress .todo { color: var(--muted); }
+  .cvprogress .mark { width: 12px; height: 12px; flex: none; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
+  .cvprogress .done .mark { border: 0; background: var(--accent); }
+  .cvprogress .done .mark::after { content: "✓"; display: block; color: #fff; font-size: 9px; line-height: 12px; text-align: center; }
+  .cvprogress .now .mark { border-color: var(--line); border-top-color: var(--accent); animation: cvspin .8s linear infinite; }
+  .cvprogress small { color: var(--muted); }
+  @keyframes cvspin { to { transform: rotate(360deg); } }
   .cvstatus { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: var(--muted); pointer-events: none; }
   #schem { flex: 1; overflow: auto; display: none; padding: 14px 18px 40px; }
   #schem.on { display: block; }
@@ -229,6 +240,9 @@
       <span class="seg"><button id="mPage" class="on">Page</button><button id="mCanvas">Canvas</button><button id="mSchem" hidden>Schematic</button></span>
       <select id="cvMode" title="Canvas layout"><option value="regions">Subsystem regions</option><option value="map">Connection map</option></select>
       <span id="cvLit"></span>
+      <span id="cvFocus" hidden><button id="cvBack" title="Back to the whole car (Esc)">← Whole car</button>
+        <span class="seg"><button data-view="signal">Signal</button><button data-view="power">Power</button><button data-view="bus">Bus</button></span>
+        <span id="cvTitle"></span></span>
       <span id="pageTools"><button id="zout">−</button> <button id="zin">+</button></span>
       <span id="schemTools" style="display:none">follow through devices
         <select id="depth"><option value="0">off</option><option value="1" selected>1 hop</option><option value="2">2 hops</option></select>
@@ -806,7 +820,7 @@ function selectPin(nid, stay) {
   const onPage = n.at.find(a => a[0] === cur);
   if (SILENT) return;
   if (mode === "schem") { renderSchematic(n.connector || nid, nid); return; }
-  if (mode === "canvas") { Canvas.select(nid, true); return; }
+  if (mode === "canvas") { Canvas.focus(nid); return; }
   if (!stay || !onPage) showPage((n.at.find(a => pgs.includes(a[0])) || n.at[0])[0]);
   else drawOverlay();
 }
@@ -864,7 +878,7 @@ function selectComp(id) {
   const first = c.pages[0];
   if (SILENT) { if (mode === "page") drawOverlay(); return; }
   if (mode === "schem") { renderSchematic(id, null); return; }
-  if (mode === "canvas") { Canvas.select(id, true); return; }
+  if (mode === "canvas") { Canvas.focus(id); return; }
   if (!c.pages.includes(cur) && first) showPage(first); else drawOverlay();
 }
 
@@ -975,7 +989,7 @@ function setMode(m, fromHistory) {
   $("#schem").classList.toggle("on", m === "schem");
   $("#canvas").classList.toggle("on", m === "canvas");
   for (const id of ["#prev", "#next", "#pno", "#ptitle"]) $(id).style.display = m === "page" ? "" : "none";
-  for (const id of ["#cvMode", "#cvLit"]) $(id).style.display = m === "canvas" ? "" : "none";
+  for (const id of ["#cvMode", "#cvLit", "#cvFocus"]) $(id).style.display = m === "canvas" ? "" : "none";
   $("#pageTools").style.display = m === "page" ? "" : "none";
   $("#schemTools").style.display = m === "schem" ? "" : "none";
   if (m === "schem") {
@@ -999,15 +1013,31 @@ function showCanvas() {
     colour: c => ({ W: "var(--wire-w)", B: "var(--wire-b)" })[(c || "").split("-")[0]] || wireStroke([c]),
     onDevice: d => !d ? Canvas.select(null) : d.connectors.length === 1 && !d.inside.length ? selectComp(d.connectors[0]) : selectDevice(d.name),
     onPin: selectPin,
+    onFocus: f => {
+      $("#cvFocus").hidden = !f;
+      $("#cvMode").disabled = !!f;
+      if (!f) return;
+      $("#cvTitle").textContent = f.title;
+      $("#cvFocus").querySelectorAll("[data-view]").forEach(b => {
+        b.classList.toggle("on", b.dataset.view === f.view);
+        b.disabled = b.dataset.view === "bus" ? !f.buses.length : f.isBus;
+      });
+    },
   }, $("#cvMode").value).then(() => { if (sel) Canvas.select(sel.id); if (leftTab === "systems") renderSystems(); },
     e => { $("#canvas").textContent = "layout failed: " + e.message; });
 }
 function highlightSystem(name) {
+  if (name) Canvas.unfocus();
   Canvas.highlight(name);
   $("#cvLit").innerHTML = name ? `<span class="chip">${esc(name)} <button id="cvLitX" title="Clear (Esc)">×</button></span>` : "";
   if (name) $("#cvLitX").onclick = () => highlightSystem(null);
   $("#left").querySelectorAll("[data-lit]").forEach(e => e.classList.toggle("on", e.dataset.lit === name));
 }
+$("#cvBack").onclick = () => Canvas.unfocus();
+$("#cvFocus").querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
+  const f = Canvas.focused;
+  if (f) Canvas.focus(f.seed, b.dataset.view);
+});
 $("#cvMode").onchange = e => {
   try { localStorage.setItem("wired-canvas-mode", e.target.value); } catch (err) {}
   Canvas.relayout(e.target.value);
@@ -1402,7 +1432,7 @@ function selectDevice(name) {
   bindInsp();
   if (SILENT) return;
   if (mode === "schem") renderSchematic(codes[0], null);
-  else if (mode === "canvas") Canvas.select(codes[0], true);
+  else if (mode === "canvas") Canvas.focus(codes[0]);
   else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
 }
 
@@ -1410,9 +1440,12 @@ function renderCanvasSystems() {
   const lit = Canvas.highlighted;
   $("#left").innerHTML = tabsHTML() + `<div class="h">Highlight a subsystem</div>` +
     Canvas.systems.filter(s => WiredSim.sectionApplies(G, s.name, OPT)).map(s => `<div class="item${s.name === lit ? " on" : ""}" data-lit="${esc(s.name)}">
-      <span>${esc(s.name)}</span><span class="sub">${s.devices.length}</span></div>`).join("");
+      <span>${esc(s.name)}</span><span class="sub">${s.devices.length}</span></div>`).join("") +
+    `<div class="h">Networks</div>` + (G.buses || []).map(b => `<div class="item" data-bus="${esc(b.name)}">
+      <span>${esc(b.name)}</span><span class="sub">${b.devices.length}</span></div>`).join("");
   bindTabs();
   $("#left").querySelectorAll("[data-lit]").forEach(e => e.onclick = () => highlightSystem(Canvas.highlighted === e.dataset.lit ? null : e.dataset.lit));
+  $("#left").querySelectorAll("[data-bus]").forEach(e => e.onclick = () => { highlightSystem(null); Canvas.focus(e.dataset.bus, "bus"); });
 }
 
 /* a device's own inner element (an LED, resistor, lamp, internal block): listed with its device, not as a part */
@@ -1493,7 +1526,7 @@ document.addEventListener("keydown", e => {
   if (mode === "page" && (e.key === "ArrowLeft" || e.key === "[")) $("#prev").click();
   if (mode === "page" && (e.key === "ArrowRight" || e.key === "]")) $("#next").click();
   if (e.key === "/") { e.preventDefault(); $("#q").focus(); }
-  if (mode === "canvas" && e.key === "Escape") highlightSystem(null);
+  if (mode === "canvas" && e.key === "Escape") Canvas.focused ? Canvas.unfocus() : highlightSystem(null);
   if (mode === "schem" && (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft"))) { e.preventDefault(); navGo(nav.i - 1); }
 });
 

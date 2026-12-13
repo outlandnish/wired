@@ -310,21 +310,28 @@ function wiresBetween(E: any[], es: number[], a: string, b: string, ends: Set<st
   return seen.has(b) ? [...keep].filter(i => seen.has(E[i].a)).sort((x, y) => x - y) : [];
 }
 
-export interface LayoutInput {
-  devices: { id: string; name: string; titles: string[]; rank: number; pins: { id: string; label: string; dir?: "in" | "out" }[] }[];
-  nets: string[][];
+export interface LayoutDevice {
+  id: string; name: string; titles: string[]; rank: number;
+  pins: { id: string; label: string; dir?: "in" | "out" }[];
+  more?: number;                     // pins left out (a focused view shows only the ones involved)
 }
+export interface LayoutInput { devices: LayoutDevice[]; nets: string[][] }
 const RANK: Dict<number> = { fuse: 0, relay: 1, ground: 3 };       // supply on the left, ground on the right
 
 /* what the layout worker needs: positions depend on nothing else, so this is also its cache key */
 export function layoutInput(m: CanvasModel): LayoutInput {
-  return {
-    devices: m.devices.map(d => ({
-      id: d.id, name: d.name, titles: d.titles, rank: RANK[d.type] ?? 2,
-      pins: d.pins.map(x => ({ id: x.id, label: pinLabel(x, d.connectors.length > 1), ...(x.dir ? { dir: x.dir } : {}) })),
-    })),
-    nets: m.nets.filter(n => n.ends.length > 1).map(n => n.ends),
+  return { devices: m.devices.map(d => layoutDevice(d)), nets: m.nets.filter(n => n.ends.length > 1).map(n => n.ends) };
+}
+
+/* one device for the layout; with `only`, just those pins and a count of the rest */
+export function layoutDevice(d: CanvasDevice, only?: Set<string>): LayoutDevice {
+  const pins = only ? d.pins.filter(x => only.has(x.id)) : d.pins;
+  const out: LayoutDevice = {
+    id: d.id, name: d.name, titles: d.titles, rank: RANK[d.type] ?? 2,
+    pins: pins.map(x => ({ id: x.id, label: pinLabel(x, d.connectors.length > 1), ...(x.dir ? { dir: x.dir } : {}) })),
   };
+  if (pins.length < d.pins.length) out.more = d.pins.length - pins.length;
+  return out;
 }
 
 function roleOf(b: any, pin: string): string {

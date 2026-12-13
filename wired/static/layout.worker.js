@@ -1,5 +1,5 @@
 /* Canvas layout: {id, type: "layout", input: WiredSim.layoutInput(model), mode, peek} -> {id, ok, layout, cached, ms}.
-   Modes "map", "regions" and "skeleton" (see elkLayout). Devices are nodes, pins are ports. Cached in IndexedDB by
+   Modes "map", "regions", "skeleton" and "focus" (a focused view's few devices; see elkLayout). Devices are nodes, pins are ports. Cached in IndexedDB by
    layout version, mode and input hash; `peek` answers from the cache only ({layout: null} on a miss). */
 
 const LAYOUT_VERSION = 11;
@@ -83,7 +83,7 @@ const junctionsIn = (junctions, test) => Object.keys(junctions).filter(j => test
 /* ports placed here (ELK 0.12's FREE port constraints crash on the SRS cluster): inputs left, outputs right, in pin
    order below the name. A large device keeps a quarter of its pins on each of those sides; the rest go on its top
    and bottom, labels turned in a band of BAND px, so it's closer to square than a tall column. */
-const BIG = 12, BAND = 56;
+const BIG = 12, BAND = 56, MORE = 14;           // MORE: room for "+N more pins" in a focused view
 function deviceNode(d, flow) {
   const side = {}, n = { WEST: 0, EAST: 0 };
   for (const x of d.pins) {
@@ -100,7 +100,7 @@ function deviceNode(d, flow) {
   const rows = Math.max(count("WEST"), count("EAST"), 1), cols = Math.max(count("NORTH"), count("SOUTH"));
   const label = Math.max(0, ...d.pins.filter(x => side[x.id] === "WEST" || side[x.id] === "EAST").map(x => x.label.length));
   const width = Math.round(Math.max(110, Math.min(300, d.name.length * CHAR + 16, label * CHAR * 2 + 40), 24 + cols * PIN_GAP));
-  const top = count("NORTH") ? BAND : 0, height = top + HEAD + rows * PIN_GAP + (count("SOUTH") ? BAND : 0);
+  const top = count("NORTH") ? BAND : 0, height = top + HEAD + rows * PIN_GAP + (count("SOUTH") ? BAND : 0) + (d.more ? MORE : 0);
   const at = { WEST: 0, EAST: 0, NORTH: 0, SOUTH: 0 };
   const ports = d.pins.map(x => {
     const s = side[x.id], i = at[s]++;
@@ -124,11 +124,11 @@ const region = (name, devices, w, edges = []) => ({
   children: [...devices.map(d => deviceNode(d, w.flow)), ...junctionsIn(w.junctions, d => regionOf(d) === name)], edges,
 });
 
-/* map: the whole car as one layered graph. regions: page-title regions as nested boxes in one layered graph, every
+/* map / focus: the whole car, or a focused view's devices, as one layered graph. regions: page-title regions as nested boxes in one layered graph, every
    wire routed (~30 s on the BRZ). skeleton: each region laid out alone and packed, wires inside regions only
    (~1 s), shown while regions runs. */
 async function elkLayout(input, mode, elk) {
-  if (mode === "map") {
+  if (mode === "map" || mode === "focus") {
     const w = wiring(input, () => "");
     const g = await elk.layout({ id: "root", layoutOptions: { ...LAYERED, "elk.padding": "[top=40,left=40,bottom=40,right=40]",
       "elk.separateConnectedComponents": "true" },
@@ -204,15 +204,15 @@ function flatten(size, boxes, mode, junctions) {
 }
 
 async function layout(input, mode, peek) {
-  const key = `v${LAYOUT_VERSION}:${mode}:${hash(JSON.stringify(input))}`;
-  const hit = await cacheGet(key);
+  const key = `v${LAYOUT_VERSION}:${mode}:${hash(JSON.stringify(input))}`, keep = mode !== "focus";   // focus: small, not kept
+  const hit = keep && await cacheGet(key);
   if (hit) return { layout: hit, cached: true, ms: 0 };
   if (peek) return { layout: null };
   const t = performance.now();
   const out = await elkLayout(input, mode, elk);
   out.key = key;
   const ms = Math.round(performance.now() - t);
-  await cachePut(key, out);
+  if (keep) await cachePut(key, out);
   return { layout: out, cached: false, ms };
 }
 

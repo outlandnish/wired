@@ -320,7 +320,7 @@ export class Car {
     const live: string[] = [];
     for (const st of ["OFF", "ACC", "ON", "START"]) if (simulate(this.m, this.cfg({ ...s, state: st })).live.has(id)) live.push(st);
     return {
-      pin: id, unit: this.unitOf(id), from: "battery", through: chain.filter(h => !["junction"].includes((this.comp(h.part) || {}).type)),
+      pin: id, unit: this.unitOf(id), from: "battery", source: found, through: chain.filter(h => !["junction"].includes((this.comp(h.part) || {}).type)),
       live_in: live, supply: this.supply()[id],
       note: "the shortest path from the battery; a pin can have other feeds. live_in is simulated with your switches and driver inputs as given.",
     };
