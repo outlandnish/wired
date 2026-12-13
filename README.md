@@ -10,6 +10,8 @@ click any pin, connector, fuse, relay or ground and see where it goes, across ev
 Built on the 2012 Subaru BRZ / Toyota 86 manual. Other Toyota, Lexus, Scion and Toyota-built Subaru manuals use
 the same conventions and may work, but are untested.
 
+![The systems overview: one box per system, joined where wires run between them](docs/img/overview.png)
+
 ## Quick start
 
 ```
@@ -31,6 +33,8 @@ page and it's read in your browser by this same package, running in Pyodide; not
 screen can also make a `.service.json` from a repair manual PDF. `--vendor` serves Pyodide and PyMuPDF from the
 site instead of jsDelivr.
 
+<img src="docs/img/start.png" alt="The start screen: drop a wiring diagram PDF, optionally add the repair manual" width="600">
+
 ## The viewer
 
 - **Graph:** an overview of the car's systems; click one to see its devices and wires. Click a pin or device for
@@ -42,6 +46,10 @@ site instead of jsDelivr.
   (brake, doors, lights…). Live pins are red, grounded ones blue.
 - **Vehicle options:** A/T or M/T, Smart Entry, A/C type and so on; parts and wires for other variants are hidden.
 - **Questions:** where the manual contradicts itself (a wire drawn in two colours), for you to settle.
+
+![The ECM's signals, with its pins and where each goes in the inspector](docs/img/signal-view.png)
+
+![The CAN bus and its 11 devices](docs/img/bus-view.png)
 
 ## CLI
 
