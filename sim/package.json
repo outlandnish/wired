@@ -1,13 +1,17 @@
 {
   "name": "wired-sim",
   "private": true,
-  "description": "The power simulation, shared by the viewer (wired/static/sim.js) and Python (wired/sim.py, through an embedded V8)",
+  "description": "The power simulation and the query layer, shared by the viewer (wired/static/sim.js), Python (wired/sim.py, through an embedded V8) and the MCP server (wired/mcp_server.js)",
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --format=iife --global-name=WiredSim --target=es2019 --outfile=../wired/static/sim.js",
-    "check": "tsc --noEmit -p ."
+    "build": "esbuild src/index.ts --bundle --format=iife --global-name=WiredSim --target=es2019 --outfile=../wired/static/sim.js && npm run build:mcp",
+    "check": "tsc --noEmit -p .",
+    "build:mcp": "esbuild src/mcp.ts --bundle --platform=node --format=cjs --target=node18 --legal-comments=none --minify-whitespace --outfile=../wired/mcp_server.js"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^22.20.8",
     "esbuild": "^0.24.0",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "zod": "^4.6.7"
   }
 }

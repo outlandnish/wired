@@ -10,6 +10,7 @@
   wired validate [out/graph.json]           check the model against the service manual's terminal test values
   wired servicemanual sm.pdf [-o out.json]  one service manual's ECU terminal tables + abbreviations
   wired diff old.json new.json              pins that gained / lost connections between two builds
+  wired mcp [out/graph.json]                serve the car to Claude Desktop / Claude Code (MCP over stdio)
 """
 import argparse
 import json
@@ -64,6 +65,8 @@ def main(argv=None):
                     "site: downloaded (no folder given) or copied from a folder")
     nw = sub.add_parser("network", help="the buses, who is on them, and the gateways between them")
     nw.add_argument("graph", nargs="?", default="out/graph.json")
+    mc = sub.add_parser("mcp", help="answer questions about the car from Claude Desktop / Claude Code (MCP, stdio)")
+    mc.add_argument("graph", nargs="?", default="out/graph.json")
     sm = sub.add_parser("servicemanual"); sm.add_argument("pdf"); sm.add_argument("-o", "--out")
     d = sub.add_parser("debug"); d.add_argument("pdf"); d.add_argument("page", type=int); d.add_argument("png", nargs="?")
     a = ap.parse_args(argv)
@@ -119,6 +122,9 @@ def main(argv=None):
             print("gateways (units on more than one bus):")
             for d, bs in gw.items():
                 print(f"  {d}: {', '.join(bs)}")
+    elif a.cmd == "mcp":
+        from .mcp import main as mcp_main
+        sys.exit(mcp_main(a.graph))
     elif a.cmd == "servicemanual":
         from .servicemanual import main as sm_main
         sm_main(a.pdf, a.out, progress=_progress_line())

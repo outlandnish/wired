@@ -60,3 +60,39 @@ def test_text_reads_the_same_across_pymupdf_versions():
     words = {"text": "Main Body", "size": 6.22, "bbox": (0, 0, 30, 9),
              "chars": [ch(c, i * 3.0, i * 3.0 + 3.0) for i, c in enumerate("Main Body")]}
     assert [t for t, _ in _span_pieces(words)] == ["Main Body"]          # a normal word space stays
+
+
+def test_mcp_server_answers(tmp_path):
+    # `wired mcp` builds sim/src/mcp.ts and serves the query layer over stdio
+    import json
+    import sys
+    if not shutil.which("node") or not os.path.exists(os.path.join(SIM, "node_modules", "@modelcontextprotocol")):
+        pytest.skip("node / sim's dev dependencies not installed (cd sim && npm install)")
+    g = {"source": "t.pdf", "nodes": {
+            "B-1": {"id": "B-1", "kind": "pin", "connector": "B", "pin": "1", "ctype": "part", "at": [[1, 0, 0]]},
+            "F-1": {"id": "F-1", "kind": "pin", "connector": "FUSE:X", "pin": "1", "ctype": "fuse", "at": [[1, 0, 0]]},
+            "F-2": {"id": "F-2", "kind": "pin", "connector": "FUSE:X", "pin": "2", "ctype": "fuse", "at": [[1, 0, 0]]},
+            "L-1": {"id": "L-1", "kind": "pin", "connector": "L", "pin": "1", "ctype": "part", "func": "LAMP", "at": [[1, 0, 0]]}},
+         "edges": [{"a": "B-1", "b": "F-1", "kind": "wire", "color": "R", "page": 1},
+                   {"a": "F-2", "b": "L-1", "kind": "wire", "color": "R", "page": 1}],
+         "components": {"FUSE:X": {"id": "FUSE:X", "type": "fuse", "name": "X fuse", "pins": ["F-1", "F-2"]},
+                        "B": {"id": "B", "type": "part", "name": "Battery", "pins": ["B-1"]},
+                        "L": {"id": "L", "type": "part", "name": "Lamp", "pins": ["L-1"]}},
+         "pages": {"1": {"title": "Lamp", "system": "Lamp"}}, "sources": ["B-1"]}
+    path = tmp_path / "graph.json"
+    path.write_text(json.dumps(g))
+    p = subprocess.Popen([sys.executable, "-m", "wired", "mcp", str(path)], cwd=ROOT, text=True,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        def rpc(i, method, params):
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+            p.stdin.flush()
+            return json.loads(p.stdout.readline())
+        rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
+        p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        found = json.loads(rpc(2, "tools/call", {"name": "find", "arguments": {"query": "LAMP"}})["result"]["content"][0]["text"])
+        assert found["pins"][0]["pin"] == "L-1"
+        feed = json.loads(rpc(3, "tools/call", {"name": "feed", "arguments": {"pin": "L-1"}})["result"]["content"][0]["text"])
+        assert [h["part"] for h in feed["through"]] == ["FUSE:X"] and feed["live_in"] == ["OFF", "ACC", "ON", "START"]
+    finally:
+        p.terminate()

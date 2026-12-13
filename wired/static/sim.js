@@ -21,6 +21,8 @@ var WiredSim = (() => {
   // src/index.ts
   var index_exports = {};
   __export(index_exports, {
+    Car: () => Car,
+    car: () => car,
     ecuOutputs: () => ecuOutputs,
     edgeOK: () => edgeOK,
     inputOverrides: () => inputOverrides,
@@ -65,8 +67,8 @@ var WiredSim = (() => {
         }
       }
     }
-    const num = (a, b) => a.localeCompare(b, void 0, { numeric: true });
-    return out.sort((a, b) => num(a.relay, b.relay) || num(a.driver, b.driver));
+    const num2 = (a, b) => a.localeCompare(b, void 0, { numeric: true });
+    return out.sort((a, b) => num2(a.relay, b.relay) || num2(a.driver, b.driver));
   }
   function ecuOutputs(m) {
     return m.ecuOutputs;
@@ -383,6 +385,482 @@ var WiredSim = (() => {
       manual: [...r.manual].sort(),
       autoPins: [...r.autoPins].sort()
     });
+  }
+
+  // src/query.ts
+  var PASS2 = /* @__PURE__ */ new Set(["jb", "joint", "junction"]);
+  var STATES = ["OFF", "ACC", "ON", "START", "RUN"];
+  var num = (a, b) => a.localeCompare(b, void 0, { numeric: true });
+  var uniq = (xs) => [...new Set(xs)];
+  var Car = class {
+    constructor(G) {
+      this._supply = null;
+      this._devices = null;
+      this.G = G;
+      this.m = model(G);
+    }
+    // ---------------------------------------------------------------- basics
+    get car() {
+      return this.G.car || {};
+    }
+    options(s) {
+      return s && s.options || this.car;
+    }
+    node(id) {
+      return this.G.nodes[id];
+    }
+    comp(id) {
+      return this.G.components[id];
+    }
+    unitOf(pin) {
+      const n = this.node(pin) || {}, c = this.comp(n.connector);
+      return c ? c.name || c.id : "";
+    }
+    nameOf(pin) {
+      const n = this.node(pin) || {};
+      return n.func || n.sm && n.sm.symbol || "";
+    }
+    pinRef(pin) {
+      const r = { pin, unit: this.unitOf(pin) };
+      const nm = this.nameOf(pin);
+      if (nm) r.name = nm;
+      return r;
+    }
+    devices() {
+      if (this._devices) return this._devices;
+      const d = {};
+      for (const c of Object.values(this.G.components))
+        if ((c.type === "part" || c.type === "junction") && c.pins) (d[c.name || c.id] = d[c.name || c.id] || []).push(c.id);
+      for (const k in d) d[k].sort(num);
+      return this._devices = d;
+    }
+    isStop(id) {
+      const n = this.node(id) || {};
+      return n.kind === "ground" || n.kind === "shield" || n.kind === "ref" && !n.link || n.kind === "pin" && !PASS2.has(n.ctype);
+    }
+    /* the wires from a pin to the pins they end at, through splices, J/B pins, joints and in-line connectors */
+    net(start, opts, anyVariant = false) {
+      const seen = /* @__PURE__ */ new Set([start]), edges = /* @__PURE__ */ new Set(), ends = [], via = [], q = [start];
+      while (q.length) {
+        const c = q.shift();
+        for (const [nx, ei] of this.m.adj[c] || []) {
+          if (!anyVariant && !edgeOK(this.m, opts, ei)) continue;
+          edges.add(ei);
+          if (seen.has(nx)) continue;
+          seen.add(nx);
+          if (this.isStop(nx)) ends.push(nx);
+          else {
+            q.push(nx);
+            if ((this.node(nx) || {}).kind === "pin") via.push(nx);
+          }
+        }
+      }
+      return { ends, via, edges };
+    }
+    colours(es) {
+      return uniq([...es].map((i) => this.G.edges[i].color).filter(Boolean)).sort();
+    }
+    pages(es) {
+      return uniq([...es].map((i) => this.G.edges[i].page)).sort((a, b) => a - b);
+    }
+    endName(id) {
+      const n = this.node(id) || {};
+      if (n.kind === "pin") return this.pinRef(id);
+      if (n.kind === "ground") return { ground: id };
+      if (n.kind === "ref") return { reference: n.label || id, note: "continues on another system's page" };
+      return { point: id, kind: n.kind };
+    }
+    // ---------------------------------------------------------------- find
+    find(query, limit = 15) {
+      const q = query.trim().toLowerCase(), toks = q.split(/\s+/).filter(Boolean);
+      const match = (s) => toks.every((t) => s.toLowerCase().includes(t));
+      const exact = (s) => s.toLowerCase().replace(/ /g, "") === q.replace(/ /g, "");
+      const out = {};
+      const devs = Object.entries(this.devices()).filter(([n]) => match(n));
+      if (devs.length) out.devices = devs.slice(0, limit).map(([name, conns]) => ({ name, connectors: conns }));
+      const comps = Object.values(this.G.components).filter((c) => c.type !== "meta" && c.pins && match(`${c.id} ${c.name || ""} ${c.type}`)).sort((a, b) => (exact(b.id) ? 1 : 0) - (exact(a.id) ? 1 : 0) || num(a.id, b.id));
+      if (comps.length) out.parts = comps.slice(0, limit).map((c) => ({ id: c.id, name: c.name, type: c.type }));
+      if (comps.length > limit) out.more_parts = comps.length - limit;
+      const pins = Object.values(this.G.nodes).filter((n) => n.kind === "pin" && (n.id.toLowerCase() === q || q.includes("-") && n.id.toLowerCase().startsWith(q) || n.func && exact(n.func) || n.sm && n.sm.symbol && exact(n.sm.symbol)));
+      if (pins.length) out.pins = pins.sort((a, b) => num(a.id, b.id)).slice(0, limit * 2).map((n) => this.pinRef(n.id));
+      const descs = Object.values(this.G.nodes).filter((n) => n.kind === "pin" && n.sm && n.sm.desc && match(n.sm.desc) && !pins.includes(n));
+      if (descs.length) out.pins_described_as = descs.slice(0, limit).map((n) => ({ ...this.pinRef(n.id), description: n.sm.desc }));
+      const terms = Object.entries(this.G.terms || {}).filter(([k, v]) => exact(k) || match(v.words || ""));
+      if (terms.length) out.terms = terms.slice(0, limit).map(([k, v]) => ({ term: k, means: v.words, source: "repair manual" }));
+      const systems = this.systems().filter((s) => match(s.system));
+      if (systems.length) out.systems = systems.slice(0, limit);
+      const buses = (this.G.buses || []).filter((b) => match(`${b.name} ${b.kind} ${(b.lines || []).join(" ")}`));
+      if (buses.length) out.buses = buses.map((b) => ({ name: b.name, kind: b.kind, lines: b.lines, units: b.devices }));
+      if (!Object.keys(out).length) out.nothing = `nothing matches "${query}"`;
+      return out;
+    }
+    // ---------------------------------------------------------------- systems and pages
+    systems() {
+      const by = {};
+      for (const [p, pg] of Object.entries(this.G.pages || {}))
+        for (const s of (pg.system || "").split(" / ").filter(Boolean)) (by[s] = by[s] || []).push(+p);
+      return Object.entries(by).sort(([a], [b]) => a.localeCompare(b)).map(([system, pages]) => ({ system, pages: pages.sort((a, b) => a - b) }));
+    }
+    system(name) {
+      const all = this.systems();
+      const hit = all.find((s) => s.system.toLowerCase() === name.toLowerCase()) || all.find((s) => s.system.toLowerCase().includes(name.toLowerCase()));
+      if (!hit) return { error: `no system called "${name}"`, systems: all.map((s) => s.system) };
+      const parts = /* @__PURE__ */ new Set();
+      for (const n of Object.values(this.G.nodes))
+        if (n.kind === "pin" && (n.at || []).some((a) => hit.pages.includes(a[0]))) parts.add(n.connector);
+      const list = [...parts].map((id) => this.comp(id)).filter(Boolean).sort((a, b) => num(a.id, b.id));
+      const kind = (t) => list.filter((c) => c.type === t).map((c) => ({ id: c.id, name: c.name }));
+      return {
+        system: hit.system,
+        pages: hit.pages,
+        source: "wiring diagram",
+        devices: uniq(list.filter((c) => c.type === "part").map((c) => c.name || c.id)).sort(),
+        fuses: kind("fuse"),
+        relays: kind("relay"),
+        grounds: list.filter((c) => c.type === "ground").map((c) => c.id)
+      };
+    }
+    // ---------------------------------------------------------------- one pin
+    pin(id, s = {}) {
+      const n = this.node(id);
+      if (!n || n.kind !== "pin") return { error: `no pin "${id}"`, try: this.find(id, 5) };
+      const opts = this.options(s), c = this.comp(n.connector) || {};
+      const { ends, via, edges } = this.net(id, opts);
+      const all = this.net(id, opts, true);
+      const out = { pin: id, unit: c.name || c.id, connector: n.connector };
+      if (n.func) out.name = n.func;
+      if (n.sm) {
+        out.repair_manual = {
+          symbol: n.sm.symbol,
+          description: n.sm.desc,
+          io: n.sm.io || void 0,
+          system: n.sm.system,
+          page: n.sm.page,
+          test_values: (n.sm.checks || []).map((k) => ({ condition: k.cond, value: k.value, measured_against: k.ref, variant: k.variant || void 0, page: k.page }))
+        };
+        if (n.func && n.sm.symbol && n.func.replace(/ /g, "") !== n.sm.symbol.replace(/ /g, ""))
+          out.repair_manual.note = `the wiring diagram calls it ${n.func}`;
+      }
+      const term = (this.G.terms || {})[out.name || ""];
+      if (term) out.name_means = term.words;
+      const rule = (this.G.ecu_rules || {})[id];
+      if (rule) out.unit_behaviour = rule.gnd ? "grounded inside the unit (from the repair manual's test values)" : "the unit drives it: " + Object.entries(rule.drive).map(([st, v]) => `${st} ${v}`).join(", ") + " (from the repair manual's test values)";
+      out.wire_colours = this.colours(edges);
+      out.connects_to = ends.map((e) => this.endName(e));
+      if (via.length) out.passes_through = via.map((v) => this.pinRef(v));
+      const hidden = all.ends.filter((e) => !ends.includes(e));
+      if (hidden.length) out.only_with_other_options = hidden.map((e) => this.endName(e));
+      out.pages = this.pages(edges);
+      if (c.where) out.location = uniq(c.where.map((w) => w.area)).join(", ");
+      const sup = this.supply()[id];
+      if (sup) out.supply = sup;
+      if ((this.G.conflicts || []).some((q) => q.pin === id)) out.open_question = "drawn in two colours on different pages; not yet answered";
+      return out;
+    }
+    // ---------------------------------------------------------------- a part, or a device by name
+    part(id, s = {}) {
+      const devs = this.devices();
+      const devName = Object.keys(devs).find((k) => k.toLowerCase() === id.toLowerCase());
+      if (!this.comp(id) && devName && devs[devName].length > 1) return this.device(devName, s);
+      const c = this.comp(id) || this.comp(id.toUpperCase());
+      if (!c) return { error: `no part "${id}"`, try: this.find(id, 5) };
+      const opts = this.options(s);
+      const out = { id: c.id, name: c.name, type: c.type, source: "wiring diagram" };
+      if (c.rating) out.rating = c.rating;
+      if (c.box) out.box = c.box;
+      if (c.where) out.location = c.where.map((w) => [w.area, w.what, w.box].filter(Boolean).join(" \xB7 "));
+      if (c.fed_from) out.fed_from = c.fed_from.map((f) => f.name);
+      if (c.powers_pages) out.powers_systems = uniq(c.powers_pages.flatMap((p) => ((this.G.pages[p] || {}).system || "").split(" / ")).filter(Boolean));
+      if (c.behavior) out.behaviour = this.behaviour(c);
+      out.pages = c.pages;
+      if (c.name && devs[c.name] && devs[c.name].length > 1) out.device = { name: c.name, connectors: devs[c.name] };
+      out.pins = c.pins.map((p) => {
+        const r = { pin: p };
+        const nm = this.nameOf(p);
+        if (nm) r.name = nm;
+        const sup = this.supply()[p];
+        if (sup) r.supply = sup;
+        const { ends } = this.net(p, opts);
+        r.to = ends.slice(0, 6).map((e) => {
+          const x = this.endName(e);
+          return x.pin ? `${x.pin} ${x.unit}${x.name ? " " + x.name : ""}` : x.ground || x.reference || x.point;
+        });
+        if (ends.length > 6) r.more = ends.length - 6;
+        return r;
+      });
+      return out;
+    }
+    device(name, s = {}) {
+      const conns = this.devices()[name] || [];
+      const out = { device: name, connectors: conns, source: "wiring diagram" };
+      const buses = (this.G.network || {}).units || {};
+      if (buses[name]) out.buses = buses[name];
+      const inner = Object.values(this.G.components).filter((c) => / in (.+)$/.test(c.id) && c.id.endsWith(" in " + name));
+      if (inner.length) out.inside = inner.map((c) => ({ id: c.id, pages: c.pages }));
+      out.parts = conns.map((id) => this.part(id, s));
+      return out;
+    }
+    behaviour(c) {
+      const b = c.behavior, full = (p) => `${c.id}-${p}`;
+      if (b.kind === "relay") return {
+        kind: "relay",
+        coil: (b.coil || []).map(full),
+        contacts: (b.switches || []).map((sw) => ({ common: full(sw.common), closed_when_energised: sw.no.map(full), closed_at_rest: sw.nc.map(full) })),
+        coil_switched_by: Object.values(b.coil_drivers || {}).flat().filter((d) => ecuOutputs(this.m).some((o) => o.driver === d)),
+        source: "wiring diagram"
+      };
+      if (b.kind === "diode" || b.kind === "resistor") return { kind: b.kind };
+      const out = { kind: b.kind, source: "wiring diagram" };
+      if (b.positions) out.positions = b.positions.map((p) => ({ position: p.name, connects: p.closed.map(([a, z]) => `${full(a)}\u2013${full(z)}`) }));
+      if (b.tables) out.position_tables = b.tables.map((t) => t.positions.map((p) => ({ position: p.name, connects: p.closed.map(([a, z]) => `${full(a)}\u2013${full(z)}`) })));
+      if (b.switches && b.switches.length) out.contacts = b.switches.map((sw) => ({
+        common: full(sw.common),
+        closed_at_rest: (sw.nc || []).map(full),
+        closed_when_pressed: (sw.no || []).map(full),
+        other: (sw.reach || []).map(full)
+      }));
+      return out;
+    }
+    // ---------------------------------------------------------------- how a device passes a signal on
+    /* the other pins of a device a signal at `entry` can reach, and when (any state) */
+    through(cid, entry) {
+      const c = this.comp(cid), b = c && c.behavior, ep = entry.slice(entry.lastIndexOf("-") + 1), full = (p) => `${cid}-${p}`;
+      const out = [];
+      if (!c) return out;
+      if (c.type === "fuse") return c.pins.filter((p) => p !== entry).map((p) => ({ pin: p, when: "unless blown", kind: "fuse" }));
+      if (!b) {
+        for (const pr of c.passes || []) if (pr.includes(entry)) pr.filter((q) => q !== entry).forEach((q) => out.push({ pin: q, when: "inside the part", kind: "passes" }));
+        if (c.load) c.pins.filter((p) => p !== entry).forEach((p) => out.push({ pin: p, when: "through the load", kind: "load" }));
+        return out.filter((o) => this.node(o.pin));
+      }
+      if (b.kind === "diode") {
+        if (ep === "A") c.pins.filter((p) => p !== entry).forEach((p) => out.push({ pin: p, when: "anode to cathode", kind: "diode" }));
+        return out;
+      }
+      if (b.kind === "resistor") return c.pins.filter((p) => p !== entry).map((p) => ({ pin: p, when: "through a resistor", kind: "resistor" }));
+      for (const sw of b.switches || []) {
+        const on = b.kind === "relay" ? "when energised" : "when pressed / switched", rest = b.kind === "relay" ? "at rest" : "at rest (as drawn)";
+        if (sw.common === ep) {
+          (sw.no || []).forEach((p) => out.push({ pin: full(p), when: on, kind: b.kind }));
+          (sw.nc || []).forEach((p) => out.push({ pin: full(p), when: rest, kind: b.kind }));
+          (sw.reach || []).forEach((p) => out.push({ pin: full(p), when: "switched", kind: b.kind }));
+        }
+        if ((sw.no || []).includes(ep)) out.push({ pin: full(sw.common), when: on, kind: b.kind });
+        if ((sw.nc || []).includes(ep)) out.push({ pin: full(sw.common), when: rest, kind: b.kind });
+        if ((sw.reach || []).includes(ep)) out.push({ pin: full(sw.common), when: "switched", kind: b.kind });
+      }
+      const pos = (list) => {
+        const by = {};
+        for (const p of list) for (const [a, z] of p.closed) {
+          const o = a === ep ? z : z === ep ? a : null;
+          if (o) (by[o] = by[o] || []).push(p.name);
+        }
+        for (const [p, names] of Object.entries(by)) out.push({ pin: full(p), when: "in " + names.join(" / "), kind: b.kind });
+      };
+      if (b.positions) pos(b.positions);
+      for (const t of b.tables || []) pos(t.positions);
+      return out.filter((o) => this.node(o.pin));
+    }
+    // ---------------------------------------------------------------- trace a circuit
+    /* where a pin's wires go, continuing through switches, relays, fuses and diodes `hops` times */
+    trace(id, hops = 1, s = {}) {
+      if (!this.node(id)) return { error: `no pin "${id}"`, try: this.find(id, 5) };
+      const opts = this.options(s), seen = /* @__PURE__ */ new Set();
+      const walk = (pin, left) => {
+        seen.add(pin);
+        const { ends, via, edges } = this.net(pin, opts);
+        const node = { ...this.pinRef(pin), wire_colours: this.colours(edges), pages: this.pages(edges) };
+        if (via.length) node.passes_through = via;
+        node.ends = ends.map((e) => {
+          const x = this.endName(e);
+          const cid = (this.node(e) || {}).connector;
+          if (left > 0 && cid && !seen.has(e)) {
+            const on = this.through(cid, e).filter((o) => !seen.has(o.pin));
+            if (on.length) {
+              seen.add(e);
+              x.then = on.map((o) => ({ when: o.when, ...walk(o.pin, left - 1) }));
+            }
+          }
+          return x;
+        });
+        return node;
+      };
+      return { ...walk(id, Math.max(0, Math.min(hops, 3))), source: "wiring diagram" };
+    }
+    // ---------------------------------------------------------------- where the power comes from
+    /* the shortest chain from the battery to a pin: fuses, relay contacts and switches on the way (wires are free,
+       each device crossed costs one), and the power states the pin is live in */
+    feed(id, s = {}) {
+      if (!this.node(id)) return { error: `no pin "${id}"`, try: this.find(id, 5) };
+      const opts = this.options(s), src = new Set(this.G.sources || []);
+      const prev = /* @__PURE__ */ new Map([[id, { from: "" }]]);
+      const dq = [[id, 0]], dist = /* @__PURE__ */ new Map([[id, 0]]);
+      let found = "";
+      while (dq.length) {
+        const [cur, d] = dq.shift();
+        if (d > dist.get(cur)) continue;
+        if (src.has(cur)) {
+          found = cur;
+          break;
+        }
+        const relax = (nx, nd, hop) => {
+          if (dist.has(nx) && dist.get(nx) <= nd) return;
+          dist.set(nx, nd);
+          prev.set(nx, { from: cur, hop });
+          if (nd === d) dq.unshift([nx, nd]);
+          else dq.push([nx, nd]);
+        };
+        for (const [nx, ei] of this.m.adj[cur] || []) if (edgeOK(this.m, opts, ei)) relax(nx, d);
+        const n = this.node(cur) || {};
+        if (n.kind === "pin" && !PASS2.has(n.ctype))
+          for (const o of this.through(n.connector, cur)) {
+            if (o.kind === "resistor" || o.kind === "diode" || o.kind === "load") continue;
+            relax(o.pin, d + 1, { part: n.connector, when: o.when, kind: o.kind });
+          }
+        if (n.kind === "pin" && /-K$/.test(cur)) {
+          const a = cur.replace(/-K$/, "-A");
+          if (this.node(a)) relax(a, d + 1, { part: n.connector, when: "anode to cathode", kind: "diode" });
+        }
+      }
+      if (!found) return { pin: id, unit: this.unitOf(id), feed: "no path from the battery (fed by an ECU output, a sensor, or ground only)", supply: this.supply()[id] };
+      const chain = [];
+      for (let k = found; k && k !== id; ) {
+        const p = prev.get(k);
+        if (p.hop) {
+          const c = this.comp(p.hop.part) || {};
+          chain.push({ part: p.hop.part, name: c.name, ...c.rating ? { rating: c.rating } : {}, passes: p.hop.when, ...c.where ? { location: c.where[0].box || c.where[0].area } : {} });
+        }
+        k = p.from;
+      }
+      const live = [];
+      for (const st of ["OFF", "ACC", "ON", "START"]) if (simulate(this.m, this.cfg({ ...s, state: st })).live.has(id)) live.push(st);
+      return {
+        pin: id,
+        unit: this.unitOf(id),
+        from: "battery",
+        through: chain.filter((h) => !["junction"].includes((this.comp(h.part) || {}).type)),
+        live_in: live,
+        supply: this.supply()[id],
+        note: "the shortest path from the battery; a pin can have other feeds. live_in is simulated with your switches and driver inputs as given."
+      };
+    }
+    /* supply class of every pin from the circuit alone: battery (live with the car off), ACC, IG, START, or behind a relay */
+    supply() {
+      if (this._supply) return this._supply;
+      const seen = {}, base = { options: this.car, noEcu: true };
+      for (const st of ["OFF", "ACC", "ON", "START"]) simulate(this.m, { ...base, state: st }).live.forEach((k) => {
+        (seen[k] = seen[k] || /* @__PURE__ */ new Set()).add(st);
+      });
+      const on = simulate(this.m, { ...base, state: "ON" });
+      for (const c of this.m.relays) {
+        if (on.rel[c.id]) continue;
+        simulate(this.m, { ...base, state: "ON", overrides: { [c.id]: "on" } }).live.forEach((k) => {
+          if (!seen[k]) seen[k] = /* @__PURE__ */ new Set(["relay:" + c.id]);
+        });
+      }
+      const out = {};
+      for (const [k, v] of Object.entries(seen)) {
+        if ((this.node(k) || {}).kind !== "pin") continue;
+        const r = [...v].find((x) => x.startsWith("relay:"));
+        out[k] = r ? `via ${r.slice(12)} relay` : v.has("OFF") ? "battery (always live)" : v.has("ACC") && !v.has("START") ? "ACC" : v.has("ON") && v.has("START") ? "IG" : v.has("START") && !v.has("ON") ? "START" : [...v].join("/");
+      }
+      return this._supply = out;
+    }
+    // ---------------------------------------------------------------- simulate
+    cfg(s) {
+      const cfg = { state: s.state || null, options: this.options(s), inputs: s.inputs || {}, overrides: s.overrides || {} };
+      if (s.seconds !== void 0) cfg.timeline = { now: s.seconds, events: [{ t: 0, state: s.state || null, inputs: s.inputs || {} }] };
+      return cfg;
+    }
+    simulate(s, pins = []) {
+      const bad = this.checkScenario(s);
+      if (bad) return bad;
+      const r = simulate(this.m, this.cfg(s)), logic = this.G.ecu_logic || [];
+      const out = { scenario: { state: s.state || "none", inputs: s.inputs || {}, overrides: s.overrides || {}, ...s.seconds !== void 0 ? { seconds: s.seconds } : {} } };
+      if (pins.length) out.pins = pins.map((p) => {
+        if (!this.node(p)) return { pin: p, error: "no such pin" };
+        const st = r.live.has(p) ? "live (battery voltage)" : r.gnd.has(p) ? "grounded" : "no power (floating, or a signal the simulation doesn't model)";
+        return { ...this.pinRef(p), state: st, ...r.manual.has(p) ? { level_from: "repair manual's test values" } : {} };
+      });
+      out.relays_energised = Object.entries(r.rel).filter(([, v]) => v).map(([k]) => ({ relay: k, why: r.why[k] || "" }));
+      out.body_ecu_rules_acting = r.logic.map((i) => ({ rule: logic[i].label, unit: logic[i].unit, source: logic[i].source === "assumed" ? "assumed" : logic[i].source }));
+      out.live_fuses = Object.values(this.G.components).filter((c) => c.type === "fuse" && c.pins.some((p) => r.live.has(p))).map((c) => c.id.replace(/^FUSE:/, "")).sort(num);
+      const powered = /* @__PURE__ */ new Set();
+      r.live.forEach((p) => {
+        const c = this.comp((this.node(p) || {}).connector);
+        if (c && c.type === "part") powered.add(c.name || c.id);
+      });
+      out.powered_devices = [...powered].sort();
+      out.note = "a DC model: live means connected to battery voltage, grounded means connected to ground. Analogue sensor voltages, bus traffic and PWM aren't modelled.";
+      return out;
+    }
+    checkScenario(s) {
+      if (s.state && !STATES.includes(s.state)) return { error: `state must be one of ${STATES.join(", ")}` };
+      for (const [k, v] of Object.entries(s.inputs || {})) {
+        const inp = (this.G.inputs || []).find((i) => i.id === k);
+        if (!inp) return { error: `no driver input "${k}"`, inputs: this.inputs() };
+        if (!inp.settings.includes(v)) return { error: `input "${k}" can be ${inp.settings.join(" / ")}` };
+      }
+      return null;
+    }
+    inputs() {
+      return {
+        states: STATES,
+        driver_inputs: (this.G.inputs || []).map((i) => ({ id: i.id, label: i.label, settings: i.settings, default: i.default })),
+        overrides: {
+          "<relay id, e.g. RELAY:HORN>": "on / off",
+          "<fuse id, e.g. FUSE:STOP>": "blown",
+          "<switch id, e.g. A22>": "pressed / open / closed / to:<pin>",
+          "drive:<ECU pin>": "high / low / auto"
+        },
+        vehicle_options: this.car
+      };
+    }
+    // ---------------------------------------------------------------- if a fuse blows
+    ifBlown(fuse, s = {}, everythingOn = false) {
+      const id = this.comp(fuse) ? fuse : this.comp("FUSE:" + fuse) ? "FUSE:" + fuse : "";
+      if (!id || this.comp(id).type !== "fuse") return { error: `no fuse "${fuse}"`, try: this.find(fuse, 5) };
+      const inputs = everythingOn ? { ...this.G.inputs_all_on || {} } : s.inputs || {};
+      const p = protects(this.m, { options: this.options(s), inputs, overrides: s.overrides || {} }, id);
+      const c = this.comp(id);
+      return {
+        fuse: id,
+        rating: c.rating,
+        box: c.box,
+        with: everythingOn ? "every switch and driver input on" : "your driver inputs",
+        loses_power: Object.entries(p.parts).sort(([a], [b]) => num(a, b)).map(([cid, sts]) => ({ part: cid, name: (this.comp(cid) || {}).name, in_states: sts }))
+      };
+    }
+    // ---------------------------------------------------------------- network and checks
+    network() {
+      const nw = this.G.network || {};
+      return {
+        buses: (this.G.buses || []).map((b) => ({ name: b.name, kind: b.kind, lines: b.lines, units: b.devices })),
+        gateways: nw.gateways || {},
+        source: "wiring diagram"
+      };
+    }
+    known_issues() {
+      return {
+        name_differences: (this.G.name_differences || []).map(([pin, wd, rm]) => ({ pin, wiring_diagram: wd, repair_manual: rm })),
+        open_colour_questions: (this.G.conflicts || []).map((q) => ({ pin: q.pin, colours: q.colors || q.colours, pages: q.pages })),
+        assumed_rules: (this.G.ecu_logic || []).filter((r) => r.source === "assumed").map((r) => ({ rule: r.label, unit: r.unit, timing: r.timing }))
+      };
+    }
+    summary() {
+      const pins = Object.values(this.G.nodes).filter((n) => n.kind === "pin").length;
+      return {
+        manual: this.G.source,
+        publication: this.G.publication,
+        built: this.G.built,
+        counts: { parts: Object.keys(this.G.components).length, pins, wire_segments: this.G.edges.length, pages: Object.keys(this.G.pages).length },
+        your_car: this.car,
+        systems: this.systems().map((s) => s.system)
+      };
+    }
+  };
+  function car(G) {
+    return new Car(G);
   }
   return __toCommonJS(index_exports);
 })();

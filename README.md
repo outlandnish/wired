@@ -34,6 +34,38 @@ PyMuPDF is AGPL-licensed, so a public site serving it should publish its source.
 
 `wired build` and `wired servicemanual` show a progress bar too when run in a terminal.
 
+## Asking Claude about the car (MCP)
+
+`wired mcp` serves the graph to Claude Desktop or Claude Code over MCP, so you can ask "why would the centre
+stop lamp be dead with the brake pressed?" and get an answer worked out from this car's wiring rather than from
+memory. It runs locally, only reads, and needs Node 18 or newer; the first run installs and builds the server
+(`sim/src/mcp.ts`, over the query layer in `sim/src/query.ts`) into `wired/mcp_server.js`.
+
+Claude Code:
+```
+claude mcp add wired -- uv run --directory ~/dev/wired python -m wired mcp
+```
+Claude Desktop (`claude_desktop_config.json`, with your own path; `uv` may need its full path too):
+```json
+{ "mcpServers": { "wired": { "command": "uv",
+    "args": ["run", "--directory", "/Users/you/dev/wired", "python", "-m", "wired", "mcp"] } } }
+```
+It serves `out/graph.json` unless you give another (`wired mcp path/to/graph.json`). Tools:
+
+| Tool | Answers |
+| --- | --- |
+| `find` | a device, part, fuse, relay, pin, signal name (VC2, CANH), repair-manual description, abbreviation, system or bus |
+| `pin` | a pin's meaning and test values (repair manual), colours, where it goes and through what, its supply |
+| `part` | a part or a whole device: location, rating, feeds, how it switches, every pin |
+| `trace` | a circuit as a tree, continuing through switches, relays, fuses and diodes |
+| `feed` | the chain from the battery (fuses, relay contacts, switches) and the states it's live in |
+| `simulate` | a scenario (state, driver inputs, overrides, seconds): pins, energised relays and why, live fuses |
+| `if_fuse_blows` | what loses power, per state |
+| `system`, `network`, `car_summary`, `scenario_help`, `known_issues` | the rest |
+
+Answers say where each fact comes from (wiring diagram, repair manual, or an assumed body ECU rule) and give pin
+ids and pages to check. The viewer will use the same query layer, so it and Claude give the same answers.
+
 ## What you get
 
 **Inspector** (`wired serve`): a local web app at http://127.0.0.1:8765
@@ -114,6 +146,7 @@ wired diff   old.json new.json          # connections lost / gained between two 
 wired protects FUSE [--all-on]          # what loses its feed if a fuse blows
 wired network                           # buses, who's on them, gateways
 wired webapp site/ [--vendor [DIR]]     # the viewer as static files that read the PDF in the browser
+wired mcp [out/graph.json]              # answer questions from Claude Desktop / Claude Code (MCP)
 wired query  out/graph.json RELAY:HORN  # every pin of a component and where it goes
 wired query  out/graph.json A49-2       # one circuit: colors, pass-throughs, destinations, pages
 wired debug  manual.pdf 302             # page302_debug.png with the extraction drawn on top
@@ -379,6 +412,7 @@ wired/
   graphquery.py  circuit tracing + `wired query`
   server.py      local HTTP server (renders PDF pages on demand, saves your answers)
   webapp.py      `wired webapp`: the static site
+  mcp.py         `wired mcp`: builds and starts the MCP server (Node)
   static/        the viewer (index.html), sim.js, backend.js (server or in-browser), worker.js (Pyodide)
   behavior.py    relay / switch / position-table reading
   servicemanual.py  repair manual terminal tables -> <manual>.service.json
@@ -389,7 +423,8 @@ wired/
   errata.py      known mistakes in the manuals
   audit.py, coverage.py, diff.py   checks
   debug.py       overlay renderer
-sim/             the power simulation in TypeScript (npm run build -> wired/static/sim.js)
+sim/             the power simulation (sim.ts), the query layer (query.ts) and the MCP server (mcp.ts) in
+                 TypeScript (npm run build -> wired/static/sim.js and wired/mcp_server.js)
 tests/           regression tests on hand-checked BRZ pages
 manuals/         your PDFs (git-ignored)
 ```
