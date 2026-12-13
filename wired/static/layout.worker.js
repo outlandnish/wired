@@ -2,7 +2,7 @@
    Modes "map", "regions" and "skeleton" (see elkLayout). Devices are nodes, pins are ports. Cached in IndexedDB by
    layout version, mode and input hash; `peek` answers from the cache only ({layout: null} on a miss). */
 
-const LAYOUT_VERSION = 10;
+const LAYOUT_VERSION = 11;
 const PIN_GAP = 13, HEAD = 32, CHAR = 6.2, KEEP = 6;
 const OTHER = "(no system)";
 
@@ -57,9 +57,9 @@ function wiring(input, key) {
   for (const d of input.devices) for (const pin of d.pins) { devOf[pin.id] = d; dirOf[pin.id] = pin.dir; }
   const score = e => devOf[e].rank * 4 + (dirOf[e] === "out" ? -1 : dirOf[e] === "in" ? 1 : 0);
   const edges = new Map(), flow = {}, junctions = {};          // junction id -> {device, pins}
-  const add = (g, a, b) => {
-    const list = edges.get(g) || edges.set(g, []).get(g);
-    list.push({ id: `e${g}:${list.length}`, sources: [a], targets: [b] });
+  let n = 0;
+  const add = (g, a, b, ni) => {                           // the id carries the net: n<net>.<edge>
+    (edges.get(g) || edges.set(g, []).get(g)).push({ id: `n${ni}.${n++}`, sources: [a], targets: [b] });
     flow[a] = (flow[a] || 0) + 1; flow[b] = (flow[b] || 0) - 1;
   };
   input.nets.forEach((ends, ni) => {
@@ -67,11 +67,11 @@ function wiring(input, key) {
       es.sort((x, y) => score(x) - score(y) || (x < y ? -1 : 1));
       const hub = es[0];
       for (const [dev, pins] of group(es.slice(1).filter(o => devOf[o] !== devOf[hub]), o => devOf[o].id)) {
-        if (pins.length === 1) { add(g, hub, pins[0]); continue; }
+        if (pins.length === 1) { add(g, hub, pins[0], ni); continue; }
         const j = `J:${ni}:${dev}`;
         junctions[j] = { device: devOf[pins[0]], pins };
-        add(g, hub, j);
-        pins.forEach(p => add(g, j, p));
+        add(g, hub, j, ni);
+        pins.forEach(p => add(g, j, p, ni));
       }
     }
   });
@@ -184,7 +184,7 @@ function flatten(size, boxes, mode, junctions) {
   const out = { version: LAYOUT_VERSION, mode, band: BAND, w: size.width, h: size.height, clusters: {}, devices: {}, ports: {}, routes: [], junctions: {} };
   const round = v => Math.round(v);
   const route = (e, dx, dy) => { for (const s of e.sections || [])
-    out.routes.push({ a: e.sources[0], b: e.targets[0], points: [s.startPoint, ...(s.bendPoints || []), s.endPoint].map(q => [round(dx + q.x), round(dy + q.y)]) }); };
+    out.routes.push({ a: e.sources[0], b: e.targets[0], net: +e.id.slice(1, e.id.indexOf(".")), points: [s.startPoint, ...(s.bendPoints || []), s.endPoint].map(q => [round(dx + q.x), round(dy + q.y)]) }); };
   for (const c of boxes) {
     const name = c.id.slice(2);
     if (name) out.clusters[name] = { x: c.x, y: c.y, w: c.width, h: c.height };

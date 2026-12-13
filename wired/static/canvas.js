@@ -4,9 +4,9 @@ const Canvas = (() => {
   const LOD = { wires: 0.1, names: 0.45, pins: 0.85 };       // zoom scale each layer appears at
   const MARGIN = 200, FIT_PAD = 48, FIT_MAX = 1.5;
   const fitText = (s, w, px) => s.length * px <= w ? s : s.slice(0, Math.max(1, Math.floor(w / px) - 1)) + "…";
-  let el, hooks, graph, model, layout, svg, scene, zoom, badge, labels;
-  let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null, hover = null;
-  let devices = [], wires = [], junctions = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
+  let el, hooks, graph, model, input, layout, svg, scene, zoom, badge, labels;
+  let t = d3.zoomIdentity, raf = 0, selected = null, selectedDevice = null, pinSelected = false, lit = null;
+  let pinNets = {}, devPins = {}, devices = [], wires = [], junctions = [], pinsOf = {}, deviceOf = {}, linkOf = {}, systemOf = {}, pinIds = new Set();      // deviceOf: pin or connector id -> device
 
   const visible = (b, v) => b.x < v.x1 && b.x + b.w > v.x0 && b.y < v.y1 && b.y + b.h > v.y0;
   const bbox = pts => {
@@ -19,6 +19,9 @@ const Canvas = (() => {
     for (const l of model.links) linkOf[l.a + "|" + l.b] = linkOf[l.b + "|" + l.a] = l;
     for (const s of model.systems) systemOf[s.name] = { devices: new Set(s.devices), pages: new Set(s.pages) };
     pinIds = new Set(model.devices.flatMap(d => d.pins.map(x => x.id)));
+    input = WiredSim.layoutInput(model);
+    input.nets.forEach((ends, i) => ends.forEach(p => (pinNets[p] ||= []).push(i)));      // the worker's net numbers
+    for (const d of model.devices) devPins[d.id] = d.pins.map(x => x.id);
     badge = d3.select(el).append("div").attr("class", "cvstatus");
     svg = d3.select(el).insert("svg", ".cvstatus").attr("class", "cv");
     scene = svg.append("g");
@@ -29,14 +32,13 @@ const Canvas = (() => {
     svg.on("click", ev => { if (ev.target === svg.node()) hooks.onDevice(null); });
     new ResizeObserver(schedule).observe(el);
     await relayout(mode);
-    Backend.layout(WiredSim.layoutInput(model), mode === "map" ? "regions" : "map").catch(() => {});     // warm the other mode's cache
+    Backend.layout(input, mode === "map" ? "regions" : "map").catch(() => {});     // warm the other mode's cache
   }
 
   let want = null;
   // cached: show it. Otherwise show the skeleton (regions laid out alone, ~1 s) until every wire is routed.
   async function relayout(mode) {
     want = mode;
-    const input = WiredSim.layoutInput(model);
     let r = await Backend.layout(input, mode, true);
     if (want !== mode) return;                 // switched again while this one ran
     if (!r.layout) {
@@ -71,7 +73,7 @@ const Canvas = (() => {
     wires = layout.routes.map((r, i) => {
       const as = pinsAt(r.a), bs = pinsAt(r.b), ends = [...as, ...bs];
       const link = as.flatMap(a => bs.map(b => linkOf[a + "|" + b])).find(Boolean) || { colours: [], pages: [] };
-      return { id: i, ends, link, d: "M" + r.points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(r.points) };
+      return { id: i, net: r.net, ends, link, d: "M" + r.points.join("L"), colour: hooks.colour(link.colours[0]), ...bbox(r.points) };
     });
     junctions = Object.entries(layout.junctions).map(([id, j]) => ({ id, ...j, w: 0, h: 0 }));
     const clusters = Object.entries(layout.clusters);
@@ -100,11 +102,12 @@ const Canvas = (() => {
   const deviceLit = d => !lit || sys().devices.has(d.id);
   const pinLit = x => !lit || x.systems.includes(lit);
   const wireLit = w => !lit || w.link.pages.some(p => sys().pages.has(p));
-  // a wire touches a pin, or any pin of a device
-  const touches = (w, id, isPin) => !!id && w.ends.some(p => isPin ? p === id : deviceOf[p] === id);
-  const wireSel = w => touches(w, pinSelected ? selected : selectedDevice, pinSelected);
+  // a wire is on a net of the pin, or of any pin of the device (every branch, past junctions and hubs)
+  const netsOf = (id, isPin) => !id ? new Set() : new Set((isPin ? [id] : (devPins[id] || [])).flatMap(p => pinNets[p] || []));
+  let selNets = new Set(), hoverNets = new Set();
+  const wireSel = w => selNets.has(w.net);
   // idle wires are one quiet grey; selection, hover and a highlighted subsystem show their real colours
-  const coloured = w => wireSel(w) || (hover && touches(w, hover.id, hover.pin)) || (!!lit && wireLit(w));
+  const coloured = w => wireSel(w) || hoverNets.has(w.net) || (!!lit && wireLit(w));
 
   function draw() {
     if (!layout) return;
@@ -152,10 +155,11 @@ const Canvas = (() => {
     selected = id;
     selectedDevice = deviceOf[id] || deviceOf[(graph.nodes[id] || {}).connector] || id;     // a block's pin: its device
     pinSelected = pinIds.has(id);
+    selNets = netsOf(pinSelected ? selected : selectedDevice, pinSelected);
     schedule();
     if (zoomTo && layout && id) fitTo([...devices.filter(d => d.id === selectedDevice), ...wires.filter(wireSel)]);
   }
-  function setHover(h) { hover = h; schedule(); }
+  function setHover(h) { hoverNets = h ? netsOf(h.id, h.pin) : new Set(); schedule(); }
   function highlight(name) {
     lit = name && systemOf[name] ? name : null;
     schedule();
