@@ -30,7 +30,7 @@ Pyodide and the PyMuPDF wheel load from jsDelivr by default; `--vendor` download
 registry (no npm needed) and copies them in, so the site needs nothing from elsewhere (about 31 MB);
 `--vendor DIR` copies them from a folder instead. The browser
 build of PyMuPDF is 1.26, older than the one `uv` installs; the reading gives the same graph with either.
-PyMuPDF is AGPL-licensed, so a public site serving it should publish its source.
+PyMuPDF is AGPL-licensed, so a public site serving it should publish its source; the app links to https://github.com/outlandnish/wired.
 
 `wired build` and `wired servicemanual` show a progress bar too when run in a terminal.
 
@@ -473,3 +473,9 @@ sim/             the power simulation (sim.ts), the query layer (query.ts) and t
 tests/           regression tests on hand-checked BRZ pages
 manuals/         your PDFs (git-ignored)
 ```
+
+## License
+
+AGPL-3.0-or-later (see [LICENSE](LICENSE)), as required by PyMuPDF. Bundled and vendored components keep their own
+licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Wiring diagrams and repair manuals belong to their
+publishers and are not part of this project; keep them out of the repository and any hosted site.

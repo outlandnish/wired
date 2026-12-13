@@ -55,6 +55,7 @@ def test_webapp_files(tmp_path):
     assert m["display"] == "standalone" and {"192x192", "512x512"} <= {i["sizes"] for i in m["icons"]}
     assert all((tmp_path / i["src"]).exists() for i in m["icons"])
     assert 'rel="manifest"' in html and 'serviceWorker.register("sw.js")' in html
+    assert (tmp_path / "LICENSE").exists() and (tmp_path / "THIRD_PARTY_NOTICES.md").exists()   # AGPL: ships its terms
     sw = (tmp_path / "sw.js").read_text()
     assert "__VERSION__" not in sw and '"index.html"' in sw and '"icons/icon-512.png"' in sw and '"sw.js"' not in sw
 

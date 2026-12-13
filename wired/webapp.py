@@ -86,6 +86,10 @@ def main(out, vendor=None, log=print):
     for f in ("sim.js", "backend.js", "worker.js", "layout.worker.js", "elk.bundled.js", "canvas.js", "d3.min.js"):
         shutil.copy(os.path.join(STATIC, f), os.path.join(out, f))
     shutil.copytree(os.path.join(STATIC, "icons"), os.path.join(out, "icons"), dirs_exist_ok=True)
+    root = os.path.dirname(HERE)
+    for f in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        if os.path.exists(os.path.join(root, f)):
+            shutil.copy(os.path.join(root, f), os.path.join(out, f))
     with open(os.path.join(out, "manifest.webmanifest"), "w") as fh:
         json.dump(MANIFEST, fh, indent=1)
     # the Python package, for the worker to load into Pyodide

@@ -159,6 +159,7 @@
   button.nav:hover { border-color: var(--accent); color: var(--accent); }
   button.nav:disabled { opacity: .45; cursor: default; border-color: var(--line); color: var(--ink); }
   .pop .file { display: flex; align-items: center; gap: 6px; padding: 2px 12px 8px; font: 12px var(--mono); color: var(--muted); }
+  .pop .file a { color: var(--muted); }
   .pop .file span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button.nav.icon { width: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
   button.nav.icon svg { width: 15px; height: 15px; }
@@ -469,6 +470,7 @@ function renderOpts() {
       <button id="reread" class="nav icon" title="Read again"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></button>
       ${Backend.hasService ? `<button id="svcDl" class="nav icon" title="Download .service.json"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg></button>` : ""}
       <button id="another" class="nav icon" title="Close manual"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>` : ""}
+    ${Backend.source ? `<div class="file"><a href="${Backend.source}" target="_blank" rel="noopener">Source (AGPL-3.0)</a></div>` : ""}
     <div class="h with">Options <button id="carSave" class="nav" title="Save as my car">Save as my car</button></div>`;
   for (const f of Object.keys(feats).sort()) {
     const cur = f in OPT ? (OPT[f] ? "yes" : "no") : "any";
