@@ -24,19 +24,22 @@
     border-bottom: 1px solid var(--line); background: var(--panel); }
   header h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
   header h1 span { color: var(--accent); }
-  #q { flex: 0 1 380px; height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px;
+  #search { flex: 1 1 200px; max-width: 360px; }
+  #q { width: 100%; height: 30px; border: 1px solid var(--line); border-radius: 6px; padding: 0 10px;
     background: var(--bg); color: var(--ink); font: inherit; }
-  #stats { color: var(--muted); font-size: 12px; margin-left: auto; }
-  main { display: grid; grid-template-columns: 270px 1fr 380px; height: calc(100% - 48px); }
+  #hright { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  #hright select, .menu > button { font: inherit; height: 28px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    border-radius: 6px; padding: 0 8px; cursor: pointer; max-width: 200px; }
+  .menu > button.active { border-color: var(--accent); color: var(--accent); }
+  #pstate button { font: inherit; font-size: 12px; height: 26px; padding: 0 8px; border: 0; background: var(--bg); color: var(--ink); cursor: pointer; }
+  main { display: grid; grid-template-columns: 1fr 380px; height: calc(100% - 48px); }
+  main.noinsp { grid-template-columns: 1fr 0; }
+  main.noinsp #right { display: none; }
   aside, section { overflow: auto; }
-  aside { background: var(--panel); border-right: 1px solid var(--line); }
-  #right { border-left: 1px solid var(--line); border-right: 0; }
+  aside { background: var(--panel); }
+  #right { border-left: 1px solid var(--line); }
   .h { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
     padding: 12px 14px 6px; }
-  .tabs { display: flex; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 2; }
-  .tabs button { flex: 1; font: inherit; border: 0; background: none; color: var(--muted); padding: 8px 0; cursor: pointer;
-    border-bottom: 2px solid transparent; }
-  .tabs button.on { color: var(--ink); border-bottom-color: var(--accent); }
   .pt td { padding: 3px 6px; }
   .pt td.fn { font: 11px var(--mono); color: var(--accent); }
   .conn-h { display: flex; align-items: baseline; gap: 8px; padding: 10px 14px 2px; }
@@ -137,15 +140,14 @@
   .sw-out { fill: none; stroke: var(--ink); stroke-opacity: .55; stroke-width: 5.2; }
   .sw-in { fill: none; stroke-width: 3.2; }
   .gnd line { stroke: var(--ink); stroke-width: 1.4; }
-  #opts { position: relative; }
-  #optsBtn { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
-    border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  #optsBtn.active { border-color: var(--accent); color: var(--accent); }
-  #optsPanel { display: none; position: absolute; top: 34px; left: 0; z-index: 20; width: 380px; max-height: 70vh; overflow: auto;
+  .menu { position: relative; }
+  .pop { display: none; position: absolute; top: 34px; right: 0; z-index: 20; width: 380px; max-height: 75vh; overflow: auto;
     background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.15); padding: 8px 0; }
-  #optsPanel.on { display: block; }
-  #optsPanel .row, #left .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
-  #optsPanel select, #left .row select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
+  .pop.on { display: block; }
+  #qPop { left: 0; right: auto; width: 420px; }
+  .pop .row { display: grid; grid-template-columns: 1fr 150px; gap: 8px; align-items: center; padding: 4px 12px; font-size: 12px; }
+  .pop .row select { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 4px; }
+  #inspToggle { margin-left: auto; }
   .cond { font-size: 10px; color: var(--accent); font-family: var(--mono); }
   .seg2 { display: inline-flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; margin: 4px 0 6px; }
   .seg2 button { font: 11px var(--mono); border: 0; background: var(--bg); color: var(--ink); padding: 2px 7px; cursor: pointer; }
@@ -201,13 +203,18 @@
 </head>
 <body>
 <header>
-  <h1>wired<span>·</span></h1>
-  <input id="q" placeholder="Search parts, pins, fuses…" autocomplete="off">
-  <div id="opts"><button id="optsBtn">Vehicle options</button><div id="optsPanel"></div></div>
-  <div id="stats"></div>
+  <h1 id="brand">wired<span>·</span></h1>
+  <div class="menu" id="search"><input id="q" placeholder="Search parts, pins, fuses…" autocomplete="off"><div class="pop" id="qPop"></div></div>
+  <div id="hright">
+    <select id="sysSel" title="Highlight a subsystem (canvas) or go to its pages"></select>
+    <select id="partSel" title="Go to a device, fuse, relay or ground"></select>
+    <span class="seg" id="pstate" title="Power state: runs the simulation"></span>
+    <div class="menu"><button id="inBtn">Inputs</button><div class="pop" id="inPop"></div></div>
+    <div class="menu"><button id="qnBtn">Questions</button><div class="pop" id="qnPop"></div></div>
+    <div class="menu" id="opts"><button id="optsBtn">Vehicle options</button><div class="pop" id="optsPanel"></div></div>
+  </div>
 </header>
 <main>
-  <aside id="left"></aside>
   <section id="center">
     <div id="toolbar">
       <button id="prev">‹</button><button id="next">›</button>
@@ -220,6 +227,7 @@
         <span id="cvTitle"></span></span>
       <span id="pageTools"><button id="zout">−</button> <button id="zin">+</button></span>
       <span id="ptitle"></span>
+      <button id="inspToggle" title="Show or hide the inspector">Inspector ⟩</button>
     </div>
     <div id="scroll"><div id="page"><img id="img" alt=""><svg id="ov"></svg></div></div>
     <div id="canvas"></div>
@@ -263,6 +271,7 @@ function setOvr(key, val) {
 }
 let STATE = null;
 try { STATE = localStorage.getItem("wired-state") || null; } catch (e) {}
+if (STATE === "RUN") STATE = "ON";                 // "Running" is no longer offered
 /* driver inputs (brake pedal, doors, light switch...): settings you pick; each becomes switch overrides */
 let INPUTS = {};
 try { INPUTS = JSON.parse(localStorage.getItem("wired-inputs") || "{}"); } catch (e) { INPUTS = {}; }
@@ -481,8 +490,8 @@ function updateOptsBtn() {
 }
 function refreshAll() {
   runSim();
-  if (leftTab === "power" && !$("#q").value.trim()) setTimeout(() => $("#powerLive") ? renderPowerLive() : renderPower(), 0);
-  if (leftTab === "systems" && mode === "canvas") renderCanvasSystems();
+  if ($("#powerLive")) setTimeout(renderPowerLive, 0);
+  $("#inBtn").classList.toggle("active", Object.keys(INPUTS).length > 0);
   if (mode === "canvas") Canvas.power(SIMRES);
   const keep = sel;
   SILENT = true;
@@ -493,8 +502,6 @@ function refreshAll() {
   } finally { SILENT = false; }
   drawOverlay();
 }
-$("#optsBtn").onclick = e => { e.stopPropagation(); $("#optsPanel").classList.toggle("on"); };
-document.addEventListener("click", e => { if (!e.target.closest("#opts")) $("#optsPanel").classList.remove("on"); });
 
 function isStop(nid) {
   const n = G.nodes[nid] || {};
@@ -540,7 +547,6 @@ function showPage(p, keepScroll) {
   const info = G.pages[p] || { title: "Location" };
   $("#ptitle").textContent = info.system || info.title || "";
   drawOverlay();
-  document.querySelectorAll("#left .pg").forEach(b => b.classList.toggle("on", +b.dataset.p === p));
   if (!keepScroll) $("#scroll").scrollTop = 0;
 }
 function drawOverlay() {
@@ -682,7 +688,7 @@ async function decide(nid, choice) {
     alertLine(`Saved to ${f}.`);
   }
   selectPin(nid, true);
-  if (leftTab === "questions") renderLeft();
+  renderQuestions();
 }
 function wireRun(pid, colours) {
   const out = new Set(), seen = new Set([pid]), st = [pid];
@@ -711,14 +717,17 @@ function alertLine(t) {
 }
 function renderQuestions() {
   const qs = G.conflicts || [], done = Object.entries(G.decided_pins || {});
-  let h = tabsHTML() + `<div class="card sub">Places where the manual disagrees with itself. Pick the right wire colour, or say both are real; answers are saved next to the manual.</div>`;
+  $("#qnBtn").textContent = qs.length ? `Questions (${qs.length})` : "Questions";
+  $("#qnBtn").classList.toggle("active", qs.length > 0);
+  const pop = $("#qnPop");
+  if (!pop.classList.contains("on")) return;
+  let h = `<div class="card sub">Places where the manual disagrees with itself. Pick the right wire colour, or say both are real; answers are saved next to the manual.</div>`;
   h += `<div class="h">Open (${qs.length})</div>` + (qs.length ? qs.map(q => `<div class="item" data-pin="${esc(q.pin)}"><span class="code">${pinLabel(q.pin)}</span>
     <span class="sub">${Object.keys(q.colours).map(chip).join(" ")}</span></div>`).join("") : `<div class="card sub">Nothing to answer.</div>`);
   if (done.length) h += `<details><summary>Answered <span class="sub">(${done.length})</span></summary>${done.map(([p, c]) =>
     `<div class="item" data-pin="${esc(p)}"><span class="code">${pinLabel(p)}</span><span class="sub">${c === "both" ? "both are real" : chip(c)}</span></div>`).join("")}</details>`;
-  $("#left").innerHTML = h;
-  bindTabs();
-  $("#left").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
+  pop.innerHTML = h;
+  pop.querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
 }
 
 function selectPin(nid, stay) {
@@ -931,8 +940,63 @@ function setMode(m) {
   $("#pageTools").style.display = m === "page" ? "" : "none";
   if (m === "canvas") showCanvas();
   else drawOverlay();
-  if (leftTab === "systems") renderSystems();
+  fillSystems();
 }
+/* Systems: on the canvas, highlight a subsystem or open a network; on a page, go to the system's first page */
+function systemsList() {
+  if (mode === "canvas" && Canvas.ready) return Canvas.systems.filter(x => WiredSim.sectionApplies(G, x.name, OPT)).map(x => [x.name, x.pages]);
+  const by = {};
+  for (const p of pages) for (const sy of (G.pages[p].system || "").split(" / ").filter(Boolean)) (by[sy] ||= []).push(p);
+  return Object.entries(by).sort(([a], [b]) => a.localeCompare(b));
+}
+function fillSystems() {
+  const sys = systemsList(), canvas = mode === "canvas";
+  $("#sysSel").innerHTML = `<option value="">${canvas ? "Systems…" : "Go to system…"}</option><optgroup label="Systems">${
+    sys.map(([n]) => `<option value="sys:${esc(n)}">${esc(n)}</option>`).join("")}</optgroup>${canvas && (G.buses || []).length ? `<optgroup label="Networks">${
+    G.buses.map(b => `<option value="bus:${esc(b.name)}">${esc(b.name)} (${b.devices.length})</option>`).join("")}</optgroup>` : ""}`;
+  $("#sysSel").value = canvas && Canvas.highlighted ? "sys:" + Canvas.highlighted : "";
+}
+$("#sysSel").onchange = e => {
+  const v = e.target.value, name = v.slice(4);
+  if (mode !== "canvas") { const hit = systemsList().find(([n]) => n === name); if (hit) showPage(hit[1][0]); e.target.value = ""; return; }
+  if (v.startsWith("bus:")) { highlightSystem(null); Canvas.focus(name, "bus"); e.target.value = ""; }
+  else highlightSystem(v ? name : null);
+};
+/* Parts: devices (the ECM, not A33..A36), then fuses, relays and grounds */
+function fillParts() {
+  const { devices, fuses, other } = partGroups();
+  const group = (label, items) => items.length ? `<optgroup label="${esc(label)}">${items.join("")}</optgroup>` : "";
+  const comp = id => `<option value="comp:${esc(id)}">${esc((G.components[id].name || id))}</option>`;
+  $("#partSel").innerHTML = `<option value="">Parts…</option>` +
+    group("Devices", Object.keys(devices).sort(byNum).map(n => `<option value="dev:${esc(n)}">${esc(n)}</option>`)) +
+    group("Fuses", Object.values(fuses).flat().sort(byNum).map(comp)) + group("Relays", other.relay.sort(byNum).map(comp)) +
+    group("Grounds", other.ground.sort(byNum).map(comp));
+}
+$("#partSel").onchange = e => {
+  const v = e.target.value, id = v.slice(v.indexOf(":") + 1);
+  if (v.startsWith("dev:")) { const codes = partGroups().devices[id] || []; codes.length === 1 ? selectComp(codes[0]) : selectDevice(id); }
+  else if (v.startsWith("comp:")) selectComp(id);
+  e.target.value = "";
+};
+/* header menus: a button and its pop-down; one open at a time, closed by a click elsewhere or Esc */
+const MENUS = { inBtn: ["inPop", renderInputs], qnBtn: ["qnPop", renderQuestions], optsBtn: ["optsPanel", renderOpts] };
+for (const [btn, [pop, draw]] of Object.entries(MENUS)) $("#" + btn).onclick = e => {
+  e.stopPropagation();
+  const open = !$("#" + pop).classList.contains("on");
+  document.querySelectorAll(".pop.on").forEach(x => x.classList.remove("on"));
+  if (open) { $("#" + pop).classList.add("on"); draw(); }
+};
+document.addEventListener("click", e => { if (!e.target.closest(".menu")) document.querySelectorAll(".pop.on").forEach(x => x.classList.remove("on")); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelectorAll(".pop.on").forEach(x => x.classList.remove("on")); });
+/* the inspector (right panel) folds away; remembered in this browser */
+function setInspector(show) {
+  $("main").classList.toggle("noinsp", !show);
+  $("#inspToggle").textContent = show ? "Inspector ⟩" : "⟨ Inspector";
+  try { localStorage.setItem("wired-insp", show ? "1" : "0"); } catch (e) {}
+}
+$("#inspToggle").onclick = () => setInspector($("main").classList.contains("noinsp"));
+try { setInspector(localStorage.getItem("wired-insp") !== "0"); } catch (e) {}
+
 /* the canvas view in the address bar: ?view=canvas&focus=<pin, device or bus>&fview=power&lit=<system>&state=ON.
    Focus and highlight changes are pushed, so Back steps back through them; power state changes replace. */
 let restoring = false;
@@ -951,8 +1015,8 @@ function pushView(replace = false) {
 async function applyView(q) {
   restoring = true;
   try {
-    const st = q.get("state") || null;
-    if (st !== STATE) { STATE = st; SIM = !!st; refreshAll(); if (leftTab === "power") renderPower(); }
+    const st = q.get("state") === "RUN" ? "ON" : q.get("state") || null;
+    if (st !== STATE) { STATE = st; SIM = !!st; refreshAll(); renderStateSeg(); renderInputs(); }
     if ((q.get("lit") || null) !== Canvas.highlighted) highlightSystem(q.get("lit"));
     const seed = q.get("focus");
     if (!seed) { Canvas.unfocus(); return; }
@@ -992,7 +1056,7 @@ function showCanvas() {
   }, $("#cvMode").value).then(() => {
     if (sel) Canvas.select(sel.id);
     Canvas.power(SIMRES);
-    if (leftTab === "systems") renderSystems();
+    fillSystems();
     restoring = false;
     try { history.replaceState({ canvas: true }, "", "?" + asked); } catch (e) {}
     if (asked.get("focus") || asked.get("lit") || asked.get("state")) applyView(asked);
@@ -1005,7 +1069,7 @@ function highlightSystem(name) {
   pushView();
   $("#cvLit").innerHTML = name ? `<span class="chip">${esc(name)} <button id="cvLitX" title="Clear (Esc)">×</button></span>` : "";
   if (name) $("#cvLitX").onclick = () => highlightSystem(null);
-  $("#left").querySelectorAll("[data-lit]").forEach(e => e.classList.toggle("on", e.dataset.lit === name));
+  $("#sysSel").value = name ? "sys:" + name : "";
 }
 $("#cvBack").onclick = () => Canvas.unfocus();
 $("#cvFocus").querySelectorAll("[data-view]").forEach(b => b.onclick = () => {
@@ -1026,25 +1090,6 @@ function wireStroke(colors) {
 }
 
 // ------------------------------------------------------------------ left panel: search + systems
-let leftTab = "systems";
-function tabsHTML() {
-  return `<div class="tabs"><button data-tab="systems" class="${leftTab === "systems" ? "on" : ""}">Systems</button>
-    <button data-tab="parts" class="${leftTab === "parts" ? "on" : ""}">Parts</button>
-    <button data-tab="power" class="${leftTab === "power" ? "on" : ""}">Power</button>
-    <button data-tab="questions" class="${leftTab === "questions" ? "on" : ""}">Questions${(G.conflicts || []).length ? ` <span class="qn">${G.conflicts.length}</span>` : ""}</button></div>`;
-}
-function bindTabs() {
-  $("#left").querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { leftTab = b.dataset.tab; renderLeft(); });
-}
-function renderLeft() { leftTab === "parts" ? renderParts() : leftTab === "power" ? renderPower() : leftTab === "questions" ? renderQuestions() : renderSystems(); }
-/* the car as configured: its options in a line, and the driver inputs you've set */
-function configHTML() {
-  const opts = Object.entries(OPT).map(([f, v]) => f === "Automatic transmission (A/T)" ? (v ? "A/T" : "M/T") : `${v ? "with" : "without"} ${f}`);
-  if (!opts.length) return `<div class="h">Your car <button class="nav" id="cfgEdit">change</button></div><div class="card sub">every variant (no options chosen)</div>`;
-  return `<div class="h">Your car <button class="nav" id="cfgEdit">change</button></div>
-    <details class="card"><summary class="sub">${opts.length} options · ${esc(opts.slice(0, 2).join(" · "))}…</summary>
-    <div class="sub" style="white-space:normal">${esc(opts.join(" · "))}</div></details>`;
-}
 function inputsHTML() {
   if (!(G.inputs || []).length) return "";
   return `<div class="h">Driver inputs${Object.keys(INPUTS).length ? ` <button id="inReset" class="nav">reset</button>` : ""}</div>` +
@@ -1056,26 +1101,27 @@ function inputsHTML() {
         </select></div>`;
     }).join("");
 }
-/* the Power tab: its controls (your car, power state, driver inputs) are drawn once and changed only by you, so an
-   open dropdown survives the simulation's refreshes (a blinking flasher re-runs it several times a second); what's
-   live is redrawn in place */
-function renderPower() {
-  if (SIM && !SIMRES) runSim();
-  $("#left").innerHTML = tabsHTML() + configHTML() + `<div class="h">Power state</div><div class="card">
-    <div class="seg2">${[["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"], ["RUN", "Running"]].map(([v, l]) =>
-      `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("")}</div>
-    <div class="sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.</div>
-    <div id="clock"></div></div>` + inputsHTML() + `<div id="powerLive"></div>`;
-  bindTabs();
-  $("#cfgEdit").onclick = e => { e.stopPropagation(); $("#optsPanel").classList.add("on"); renderOpts(); };
-  $("#left").querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => setInput(sl.dataset.in, sl.value));
-  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); renderPower(); };
-  $("#left").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => {
-    const v = b.dataset.pstate;
-    SIM = !!v; STATE = v || null;
-    try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
-    updateOptsBtn(); refreshAll(); renderPower(); pushView(true);
-  });
+/* power state: the header's buttons */
+const STATES = [["", "sim off"], ["OFF", "OFF"], ["ACC", "ACC"], ["ON", "ON"], ["START", "START"]];
+function renderStateSeg() {
+  $("#pstate").innerHTML = STATES.map(([v, l]) => `<button data-pstate="${v}" class="${(STATE || "") === v && (v || !SIM) ? "on" : ""}">${l}</button>`).join("");
+  $("#pstate").querySelectorAll("[data-pstate]").forEach(b => b.onclick = () => setState(b.dataset.pstate || null));
+}
+function setState(v) {
+  SIM = !!v; STATE = v;
+  try { STATE ? localStorage.setItem("wired-state", STATE) : localStorage.removeItem("wired-state"); } catch (e) {}
+  refreshAll(); renderStateSeg(); renderInputs(); pushView(true);
+}
+/* the Inputs menu: driver inputs (drawn once, so an open dropdown survives the simulation's refreshes; a blinking
+   flasher re-runs it several times a second), then what's live, redrawn in place */
+function renderInputs() {
+  const pop = $("#inPop");
+  if (!pop.classList.contains("on")) return;
+  pop.innerHTML = (inputsHTML() || `<div class="card sub">This manual has no driver inputs.</div>`) +
+    `<div class="card sub" title="ECM defaults: EFI MAIN and ETCS relays with ignition on; injector relay while cranking or running; STA only while cranking. Not in the wiring diagram.">ECM drives its main, throttle and injector relays by default. Trigger other ECU outputs below.<div id="clock"></div></div>
+    <div id="powerLive"></div>`;
+  pop.querySelectorAll("select[data-in]").forEach(sl => sl.onchange = () => setInput(sl.dataset.in, sl.value));
+  if ($("#inReset")) $("#inReset").onclick = () => { INPUTS = {}; try { localStorage.removeItem("wired-inputs"); } catch (e) {} refreshAll(); renderInputs(); };
   renderPowerLive();
 }
 function renderPowerLive() {
@@ -1137,28 +1183,6 @@ function partGroups() {
   return { devices, fuses, other };
 }
 const byNum = (a, b) => a.localeCompare(b, undefined, { numeric: true });
-function renderParts() {
-  const { devices, fuses, other } = partGroups();
-  let h = tabsHTML() + `<div class="h">Devices (${Object.keys(devices).length})</div>`;
-  for (const name of Object.keys(devices).sort(byNum)) {
-    const codes = devices[name].sort(byNum);
-    h += `<div class="item" data-dev="${esc(name)}"><span class="code">${esc(codes.join(", "))}</span><span class="sub">${esc(name)}</span></div>`;
-  }
-  const grp = (title, ids, fmt) => `<details><summary>${esc(title)} <span class="sub">(${ids.length})</span></summary>${
-    ids.sort(byNum).map(id => `<div class="item" data-comp="${esc(id)}"><span class="code">${esc(fmt(id))}</span><span class="sub">${esc((G.components[id].rating || "") + " " + (G.components[id].type === "ground" ? (G.components[id].location || "") : ""))}</span></div>`).join("")}</details>`;
-  h += `<div class="h">Fuses</div>`;
-  for (const box of Object.keys(fuses).sort()) h += grp(box, fuses[box], id => id.replace("FUSE:", ""));
-  h += `<div class="h">Other</div>`;
-  h += grp("Relays", other.relay, id => id.replace("RELAY:", ""));
-  h += grp("Junction block connectors", other.jb, id => id);
-  h += grp("Harness joints", other.joint, id => id);
-  h += grp("Grounds", other.ground, id => id.replace("GND:", ""));
-  $("#left").innerHTML = h;
-  bindTabs();
-  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => {
-    $("#left").querySelectorAll(".item").forEach(x => x.classList.remove("on")); e.classList.add("on"); selectDevice(e.dataset.dev); });
-  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
-}
 
 /* Device view: every connector of a part with its face and pin table */
 function pinRow(pid) {
@@ -1210,60 +1234,14 @@ function selectDevice(name) {
   else if (!pages.includes(cur)) showPage(pages[0]); else drawOverlay();
 }
 
-function renderCanvasSystems() {
-  const lit = Canvas.highlighted;
-  $("#left").innerHTML = tabsHTML() + `<div class="h">Highlight a subsystem</div>` +
-    Canvas.systems.filter(s => WiredSim.sectionApplies(G, s.name, OPT)).map(s => `<div class="item${s.name === lit ? " on" : ""}" data-lit="${esc(s.name)}">
-      <span>${esc(s.name)}</span><span class="sub">${s.devices.length}</span></div>`).join("") +
-    `<div class="h">Networks</div>` + (G.buses || []).map(b => `<div class="item" data-bus="${esc(b.name)}">
-      <span>${esc(b.name)}</span><span class="sub">${b.devices.length}</span></div>`).join("");
-  bindTabs();
-  $("#left").querySelectorAll("[data-lit]").forEach(e => e.onclick = () => highlightSystem(Canvas.highlighted === e.dataset.lit ? null : e.dataset.lit));
-  $("#left").querySelectorAll("[data-bus]").forEach(e => e.onclick = () => { highlightSystem(null); Canvas.focus(e.dataset.bus, "bus"); });
-}
 
 /* a device's own inner element (an LED, resistor, lamp, internal block): listed with its device, not as a part */
 function isInner(c) { return /^(DIODE|RES|LAMP):/.test(c.id) || / in .+/.test(c.id) || /^Unlabelled block/.test(c.id); }
 /* parts drawn on a set of pages: devices (name -> its connectors on those pages) and fuses / relays */
-function partsOnPages(ps) {
-  const on = new Set(ps), devs = {}, fr = [];
-  for (const c of Object.values(G.components)) {
-    if (!c.pages || !c.pages.some(p => on.has(p)) || isInner(c)) continue;
-    if (c.type === "part" || c.type === "junction") (devs[c.name || c.id] ||= []).push(c.id);
-    else if (c.type === "fuse" || c.type === "relay") fr.push(c.id);
-  }
-  return { devs, fr };
-}
-function renderSystems() {
-  if (mode === "canvas") return renderCanvasSystems();
-  const bySys = {};
-  for (const p of pages) (bySys[G.pages[p].system || "Other"] ||= []).push(p);
-  let h = tabsHTML();
-  for (const [s, ps] of Object.entries(bySys).sort()) {
-    const { devs, fr } = partsOnPages(ps);
-    const names = Object.keys(devs).sort((a, b) => a.localeCompare(b));
-    h += `<details class="sys"><summary>${esc(s)} <span class="sub">(${ps.length})</span></summary><div class="pages">
-      ${ps.map(p => `<span class="pg" data-p="${p}">${p}</span>`).join("")}</div>
-      <div class="tree">${names.map(n => {
-        const codes = devs[n].sort(byNum);
-        return `<details class="dev"><summary><span class="link" data-dev="${esc(n)}">${esc(n)}</span>
-          <span class="sub">${esc(codes.join(", "))}</span></summary>${
-          codes.map(id => { const c = G.components[id];
-            return `<div class="item conn" data-comp="${esc(id)}"><span class="code">${esc(id)}</span><span class="sub">${
-              c.pins.length} pins${c.face && c.face.color ? " · " + esc(c.face.color) : ""}</span></div>`; }).join("")}</details>`;
-      }).join("")}${fr.length ? `<details class="dev"><summary>Fuses &amp; relays <span class="sub">${fr.length}</span></summary>${
-        fr.sort(byNum).map(id => `<div class="item conn" data-comp="${esc(id)}"><span class="code">${esc(id.replace(/^(FUSE|RELAY):/, ""))}</span><span class="sub">${
-          G.components[id].type}</span></div>`).join("")}</details>` : ""}</div></details>`;
-  }
-  $("#left").innerHTML = h;
-  bindTabs();
-  $("#left").querySelectorAll(".pg").forEach(b => b.onclick = () => showPage(+b.dataset.p));
-  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); selectDevice(e.dataset.dev); });
-  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => selectComp(e.dataset.comp));
-}
 function search(q) {
   q = q.trim().toLowerCase();
-  if (!q) return renderLeft();
+  const pop = $("#qPop");
+  if (!q) { pop.classList.remove("on"); return; }
   const toks = q.split(/\s+/);
   const match = s => toks.every(t => s.includes(t));
   const comps = Object.values(G.components)
@@ -1280,16 +1258,17 @@ function search(q) {
     h += `<div class="h">Pins</div>`;
     for (const p of pins) h += `<div class="item" data-pin="${esc(p)}"><span class="code">${esc(p)}</span><span class="sub">${esc(compName(p))}</span></div>`;
   }
-  $("#left").innerHTML = h;
-  $("#left").querySelectorAll("[data-comp]").forEach(e => e.onclick = () => {
-    $("#left").querySelectorAll(".item").forEach(x => x.classList.remove("on")); e.classList.add("on"); selectComp(e.dataset.comp);
-  });
-  $("#left").querySelectorAll("[data-pin]").forEach(e => e.onclick = () => selectPin(e.dataset.pin));
-  $("#left").querySelectorAll("[data-dev]").forEach(e => e.onclick = () => selectDevice(e.dataset.dev));
+  pop.innerHTML = h;
+  pop.classList.add("on");
+  const pick = f => () => { pop.classList.remove("on"); f(); };
+  pop.querySelectorAll("[data-comp]").forEach(e => e.onclick = pick(() => selectComp(e.dataset.comp)));
+  pop.querySelectorAll("[data-pin]").forEach(e => e.onclick = pick(() => selectPin(e.dataset.pin)));
+  pop.querySelectorAll("[data-dev]").forEach(e => e.onclick = pick(() => selectDevice(e.dataset.dev)));
 }
 $("#q").addEventListener("input", e => search(e.target.value));
+$("#q").addEventListener("focus", e => search(e.target.value));
 $("#q").addEventListener("keydown", e => {
-  if (e.key === "Enter") { const f = $("#left [data-comp], #left [data-pin]"); if (f) f.click(); }
+  if (e.key === "Enter") { const f = $("#qPop [data-dev], #qPop [data-comp], #qPop [data-pin]"); if (f) f.click(); }
 });
 $("#prev").onclick = () => { const i = pages.indexOf(cur); if (i > 0) showPage(pages[i - 1]); };
 $("#next").onclick = () => { const i = pages.indexOf(cur); if (i < pages.length - 1) showPage(pages[i + 1]); };
@@ -1316,10 +1295,9 @@ Backend.init().then(g => {
   for (const p in pageNodes) pageNodes[p] = [...pageNodes[p]];
   pages = Object.keys(G.pages).map(Number).sort((a, b) => a - b);
   const pins = Object.values(G.nodes).filter(n => n.kind === "pin").length;
-  $("#stats").textContent = `${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
-  renderSystems();
-  renderOpts();
+  $("#brand").title = `${G.source} · ${Object.keys(G.components).length} components · ${pins} pins · ${G.edges.length} wire segments · ${pages.length} pages`;
   if (STATE) { SIM = true; runSim(); }
+  fillSystems(); fillParts(); renderStateSeg(); renderQuestions();
   if (Object.keys(OPT).length) { $("#optsBtn").classList.add("active"); $("#optsBtn").textContent = `Vehicle options (${Object.keys(OPT).length})`; }
   const want = new URLSearchParams(location.search);
   if (want.get("view") === "canvas") setMode("canvas");
