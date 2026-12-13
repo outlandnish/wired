@@ -73,7 +73,7 @@ def main(argv=None):
     bd = sub.add_parser("boundary", help="a merged car's harness boundary: what doesn't line up")
     bd.add_argument("graph", nargs="?", default="out/merged/graph.json"); bd.add_argument("--all", action="store_true")
     bd.add_argument("--answer", metavar="PIN=ANSWER", help="as-swap (wired like the engine bay's car), unused, "
-                    "as-drawn, or clear; saved with your decisions, then merged again")
+                    "as-drawn, works (checked on the car), or clear; saved with your decisions, then merged again")
     bd.add_argument("--note", default="")
     mc = sub.add_parser("mcp", help="answer questions about the car from Claude Desktop / Claude Code (MCP, stdio)")
     mc.add_argument("graph", nargs="?", default="out/graph.json")

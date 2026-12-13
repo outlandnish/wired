@@ -172,6 +172,12 @@ def map_name(name, comps):
     for c in cands:
         if c in comps:
             return c
+    # "EFI (+B)" in the chart, "EFI(+B)" as built: spaces around brackets don't make another fuse
+    tight = lambda s: re.sub(r"\s+(?=\()|(?<=\()\s+|\s+(?=\))", "", s)
+    by_tight = {tight(cid): cid for cid in comps}
+    for c in cands:
+        if tight(c) in by_tight:
+            return by_tight[tight(c)]
     low = n.lower()
     for cid, c in comps.items():
         if c.get("name", "").lower() == low:

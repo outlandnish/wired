@@ -221,6 +221,7 @@ ANSWERS = {
     "as-swap": "wired like the engine bay's own car (the body side does what the other manual draws)",
     "unused": "nothing is connected here on this car",
     "as-drawn": "the body's drawings are right: nothing more is connected",
+    "works": "checked on the car: it works, though the drawings don't show how (a gap in a manual or its reading)",
 }
 
 
@@ -552,7 +553,7 @@ def print_boundary(graph_path, everything=False):
                       f"{' - was: ' + r['issue'] if r.get('issue') else ''}")
             if r.get("colours"):
                 print(f"      colours: {' / '.join(r['colours']['base']) or '-'} -> {' / '.join(r['colours']['swap']) or '-'}")
-    print("\nanswer a pin with: wired boundary GRAPH --answer PIN=as-swap|unused|as-drawn [--note TEXT]")
+    print("\nanswer a pin with: wired boundary GRAPH --answer PIN=as-swap|unused|as-drawn|works [--note TEXT]")
     gone = m["parts"]["dropped_from_base"]
     if gone:
         print(f"\nengine bay parts the base car had that the swap doesn't ({len(gone)}): {', '.join(gone[:30])}")

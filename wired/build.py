@@ -197,6 +197,17 @@ def build(pdf_path: str, out_dir: str, first: int = 50, last: int | None = None,
             cands = [cands[0]] if numbered <= {"1", "2"} and len(pins_seen) <= 2 else [cands[1]]
         if cands:
             alias[c] = cands[0]
+    # the same fuse/relay drawn with and without a space before "(": "EFI (+B)" on a circuit page, "EFI(+B)" in the
+    # fuse box. Keep the spelling with the fewest spaces so the circuit's wires land on the fuse box's fuse.
+    spelled = defaultdict(list)
+    for c in typed:
+        spelled[re.sub(r"\s+(?=\()|(?<=\()\s+|\s+(?=\))", "", c)].append(c)
+    for variants in spelled.values():
+        if len(variants) > 1:
+            keep = min(variants, key=lambda v: (v.count(" "), v))
+            for v in variants:
+                if v != keep:
+                    alias[v] = keep
     # remaining boxes without a connector code get their drawn name as id ("DELIVERY", "Battery"). A box whose
     # name starts with a coded device's name is that device drawn inside a J/B: "Main Body ECU +S" (the +S is
     # pin 13's terminal name) -> "Main Body ECU (J/B)", named so it groups with D5/D6
